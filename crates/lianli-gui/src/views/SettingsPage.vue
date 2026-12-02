@@ -25,6 +25,7 @@ const updates = useUpdatesStore();
 const languageOptions = computed(() => [
   { label: t("language.system"), value: "system" },
   { label: "English", value: "en" },
+  { label: "Español (Latinoamérica)", value: "es" },
   { label: "简体中文", value: "zh-CN" },
 ]);
 

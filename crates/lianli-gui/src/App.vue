@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from "vue";
 import { useRoute } from "vue-router";
-import { darkTheme, dateZhCN, zhCN, type GlobalTheme } from "naive-ui";
+import { darkTheme, dateEsAR, dateZhCN, esAR, zhCN, type GlobalTheme } from "naive-ui";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useDaemonStore } from "@/stores/daemon";
 import { useTrayStore } from "@/stores/tray";
@@ -25,8 +25,8 @@ const config = useConfigStore();
 const theme = useThemeStore();
 const language = useLanguageStore();
 const route = useRoute();
-const naiveLocale = computed(() => (language.locale === "zh-CN" ? zhCN : null));
-const naiveDateLocale = computed(() => (language.locale === "zh-CN" ? dateZhCN : null));
+const naiveLocale = computed(() => (language.locale === "es" ? esAR : language.locale === "zh-CN" ? zhCN : null));
+const naiveDateLocale = computed(() => (language.locale === "es" ? dateEsAR : language.locale === "zh-CN" ? dateZhCN : null));
 
 // Secondary windows (editor/browser) render standalone, without the shell.
 const isSecondaryWindow = computed(
