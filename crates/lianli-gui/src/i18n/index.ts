@@ -1,5 +1,6 @@
 import { createI18n, useI18n } from "vue-i18n";
 import en from "./locales/en";
+import es from "./locales/es";
 import zhCN from "./locales/zh-CN";
 
 export type MessageSchema = typeof en;
@@ -12,7 +13,7 @@ type KeyPaths<T, Prefix extends string = ""> = {
 export type MessageKey = KeyPaths<MessageSchema>;
 export type MessageParams = Record<string, unknown>;
 
-export const SUPPORTED_LOCALES = ["en", "zh-CN"] as const;
+export const SUPPORTED_LOCALES = ["en", "es", "zh-CN"] as const;
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
 
 declare module "vue-i18n" {
@@ -23,7 +24,7 @@ export const i18n = createI18n<[MessageSchema], AppLocale, false>({
   legacy: false,
   locale: "en",
   fallbackLocale: "en",
-  messages: { en, "zh-CN": zhCN },
+  messages: { en, es, "zh-CN": zhCN },
 });
 
 /** Translate outside components; call it where the result is read so locale changes apply. */
