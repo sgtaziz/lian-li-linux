@@ -487,7 +487,7 @@ impl AppConfig {
 impl AppConfig {
     /// One-way migration: if a legacy `FanGroup` targets an AIO device and no
     /// `AioConfig` exists for that device_id yet, convert the FanGroup into an
-    /// AioConfig (pump slot → pump_target_rpm, other slots → fan_speeds) and
+    /// AioConfig (pump slot → pump_speed, other slots → fan_speeds) and
     /// remove the FanGroup. Returns true if anything was migrated.
     pub fn migrate_aio_fangroup(&mut self, aio_device_id: &str) -> bool {
         if self.aio.contains_key(aio_device_id) {
@@ -505,7 +505,7 @@ impl AppConfig {
         };
         let group = fans.speeds.remove(pos);
         let aio = AioConfig {
-            pump_target_rpm: group.speeds[3].clone(),
+            pump_speed: group.speeds[3].clone(),
             fan_speeds: group.speeds,
             ..Default::default()
         };

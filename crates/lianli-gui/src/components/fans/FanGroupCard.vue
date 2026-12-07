@@ -182,7 +182,7 @@ const kindOptions = computed(() => [
     disabled: !mbAvailable.value,
     title: mbAvailable.value ? undefined : t("fans.groupCard.mbUnavailable"),
   },
-  { value: "off" as const, label: t("common.off") },
+  { value: "off" as const, label: t("fans.groupCard.modeDevice"), title: t("fans.groupCard.modeDeviceHint") },
 ]);
 
 const mbAvailable = computed(() => props.device.mb_sync_support || props.pwmHeaders.length > 0);

@@ -87,7 +87,7 @@ fn software_cooling_configured(config: &AppConfig, device_id: &str) -> bool {
     config
         .aio
         .get(device_id)
-        .is_some_and(|aio| software(&aio.pump_target_rpm) || aio.fan_speeds.iter().any(software))
+        .is_some_and(|aio| software(&aio.pump_speed) || aio.fan_speeds.iter().any(software))
         || config.fans.as_ref().is_some_and(|fans| {
             fans.speeds.iter().any(|group| {
                 group.device_id.as_deref().is_some_and(|id| {
@@ -199,7 +199,7 @@ fn run(
                         .iter()
                         .filter(|(id, _)| present.contains(*id))
                         .flat_map(|(_, aio)| {
-                            std::iter::once(&aio.pump_target_rpm).chain(&aio.fan_speeds)
+                            std::iter::once(&aio.pump_speed).chain(&aio.fan_speeds)
                         }),
                     |name| cfg.fan_curves.iter().find(|curve| curve.name == name),
                 ),
@@ -496,13 +496,12 @@ fn apply_wired_pump(
     sensor_cache: &mut SensorCache,
     all_sensors: &[SensorInfo],
 ) {
-    let pump = &aio_cfg.pump_target_rpm;
+    let pump = &aio_cfg.pump_speed;
     if pump.is_off() {
         return;
     }
     if pump.is_mb_sync() {
-        // Vendor parity: L-Connect keeps sending the curve-derived PWM byte
-        // alongside source=1 every second in motherboard-sync mode.
+        // Motherboard sync still expects the curve duty byte with source 1 every cycle.
         let percent = match pump {
             FanSpeed::Curve(name) => curves
                 .get(name)
@@ -642,7 +641,7 @@ fn build_aio_param(
     // Device-managed pump targets retain their previous timer translation.
     let hold_duty = wireless_hold.get(&device.mac).map(|h| h[3]).unwrap_or(128);
     let rpm = match resolve_pump_rpm(
-        &cfg.pump_target_rpm,
+        &cfg.pump_speed,
         device.fan_type,
         curves,
         sensor_cache,
@@ -762,7 +761,7 @@ mod tests {
         let mut config = AppConfig::default();
         assert!(!super::software_cooling_configured(&config, "h2"));
         let aio = lianli_shared::aio::AioConfig {
-            pump_target_rpm: FanSpeed::Curve("__mb_sync__".into()),
+            pump_speed: FanSpeed::Curve("__mb_sync__".into()),
             ..Default::default()
         };
         config.aio.insert("h2".into(), aio);

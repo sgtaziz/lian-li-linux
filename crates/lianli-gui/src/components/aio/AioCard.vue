@@ -37,7 +37,7 @@ const fanRpms = computed(() => {
 });
 const coolant = computed(() => devices.coolantTemp(props.device.device_id));
 
-const pumpMode = computed(() => speedMode(aio.value.pump_target_rpm));
+const pumpMode = computed(() => speedMode(aio.value.pump_speed));
 
 function speedMode(s: FanSpeed): string {
   if (typeof s === "number") return "constant";
@@ -47,7 +47,7 @@ function speedMode(s: FanSpeed): string {
 }
 
 function onPumpMode(value: string) {
-  aio.value.pump_target_rpm = decodeMode(value, aio.value.pump_target_rpm);
+  aio.value.pump_speed = decodeMode(value, aio.value.pump_speed);
   config.markDirty();
 }
 function onFanMode(slot: number, value: string) {
@@ -65,11 +65,11 @@ function decodeMode(value: string, current: FanSpeed): FanSpeed {
 }
 
 function pumpPwm(): number {
-  const s = aio.value.pump_target_rpm;
+  const s = aio.value.pump_speed;
   return typeof s === "number" ? s : 128;
 }
 function setPumpPwm(v: number) {
-  aio.value.pump_target_rpm = v;
+  aio.value.pump_speed = v;
   config.markDirty();
 }
 function fanPwm(slot: number): number {
@@ -103,7 +103,7 @@ function kindOptions(mbSync: boolean) {
     },
     { value: "fixed" as const, label: t("fans.groupCard.modeFixed") },
     ...(mbSync ? [{ value: "mb" as const, label: t("fans.groupCard.modeMbSync") }] : []),
-    { value: "off" as const, label: t("common.off") },
+    { value: "off" as const, label: t("fans.groupCard.modeDevice"), title: t("fans.groupCard.modeDeviceHint") },
   ];
 }
 

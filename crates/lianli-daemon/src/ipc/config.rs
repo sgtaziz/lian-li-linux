@@ -21,8 +21,8 @@ pub(super) fn validate_aio_modes(
         };
         let old = previous.and_then(|config| config.aio.get(&device.device_id));
         if unsupported_sync_change(
-            &aio.pump_target_rpm,
-            old.map(|aio| &aio.pump_target_rpm),
+            &aio.pump_speed,
+            old.map(|aio| &aio.pump_speed),
             device.pump_mb_sync_support,
         ) {
             return Some(IpcResponse::error_ui(
@@ -115,7 +115,7 @@ mod tests {
         config.aio.insert(
             "offline".into(),
             lianli_shared::aio::AioConfig {
-                pump_target_rpm: mb,
+                pump_speed: mb,
                 ..Default::default()
             },
         );

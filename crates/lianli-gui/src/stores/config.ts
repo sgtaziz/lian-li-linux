@@ -241,7 +241,7 @@ export const useConfigStore = defineStore("config", () => {
     if (isSpeedModeKey(curve.name) || fanCurveNameShared(curve)) return false;
     const named = (speed: FanSpeed) => speed === curve.name;
     return (config.fans?.speeds ?? []).some((group) => group.speeds.some(named))
-      || Object.values(config.aio).some((aio) => named(aio.pump_target_rpm) || aio.fan_speeds.some(named));
+      || Object.values(config.aio).some((aio) => named(aio.pump_speed) || aio.fan_speeds.some(named));
   }
 
   function renameFanCurve(curve: FanCurve, name: string) {
@@ -253,7 +253,7 @@ export const useConfigStore = defineStore("config", () => {
         if (group.speeds.includes(previous)) group.speeds = group.speeds.map(follow);
       }
       for (const aio of Object.values(config.aio)) {
-        if (aio.pump_target_rpm === previous) aio.pump_target_rpm = name;
+        if (aio.pump_speed === previous) aio.pump_speed = name;
         if (aio.fan_speeds.includes(previous)) aio.fan_speeds = aio.fan_speeds.map(follow);
       }
     }
@@ -312,7 +312,7 @@ export const useConfigStore = defineStore("config", () => {
 
 function defaultAio() {
   return {
-    pump_target_rpm: "off" as const,
+    pump_speed: "off" as const,
     fan_speeds: ["off", "off", "off", "off"] as string[],
     theme_index: 0,
     brightness: 80,
