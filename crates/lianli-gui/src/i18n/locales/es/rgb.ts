@@ -1,6 +1,6 @@
 import type en from "../en/rgb";
 
-export default {
+const messages: typeof en = {
   quickSync: "Sincronización rápida",
   page: {
     openrgbError: "Error: {error}",
@@ -8,7 +8,8 @@ export default {
     openrgbStarting: "Iniciando…",
     port: "Puerto",
     enableOpenrgb: "Activar servidor SDK de OpenRGB",
-    openrgbWarning: "El servidor del SDK no requiere autenticación, por lo que cualquier proceso local puede controlar la iluminación. Mientras esté activo, se pausan los efectos RGB del servicio.",
+    openrgbWarning:
+      "El servidor del SDK no requiere autenticación, por lo que cualquier proceso local puede controlar la iluminación. Mientras esté activo, se pausan los efectos RGB del servicio.",
     lighting: "Iluminación",
     deviceCountOne: "{count} dispositivo",
     deviceCountMany: "{count} dispositivos",
@@ -21,7 +22,7 @@ export default {
     zoneCountMany: "{count} zonas",
     wirelessZoneCountOne: "Inalámbrico · {count} zona",
     wirelessZoneCountMany: "Inalámbrico · {count} zonas",
-    noRgbDevices: "No se detectaron dispositivos RGB."
+    noRgbDevices: "No se detectaron dispositivos RGB.",
   },
   deviceCard: {
     pingFailed: "No se pudo contactar al dispositivo",
@@ -30,7 +31,8 @@ export default {
     summary: "Zonas: {zones} · LED: {leds}",
     identifyDevice: "Identificar dispositivo",
     quickSyncNotice: "La sincronización rápida controla los efectos de iluminación.",
-    quickSyncNoticeLedCount: "La sincronización rápida controla los efectos de iluminación. Aún puedes editar la cantidad de LED.",
+    quickSyncNoticeLedCount:
+      "La sincronización rápida controla los efectos de iluminación. Aún puedes editar la cantidad de LED.",
     groupEffects: "Efectos de grupo",
     directZones: "Directo / zonas",
     motherboardSync: "Sincronización ARGB con la placa base",
@@ -38,7 +40,8 @@ export default {
     mergePorts: "Combinar puertos",
     mergedFollower: "Estos ventiladores usan el efecto combinado de {port}.",
     reversePort: "Invertir dirección del puerto",
-    mergeSuspended: "La sincronización rápida controla estos puertos, así que cada puerto funciona por separado. Los puertos vuelven a combinarse cuando termina la sincronización rápida.",
+    mergeSuspended:
+      "La sincronización rápida controla estos puertos, así que cada puerto funciona por separado. Los puertos vuelven a combinarse cuando termina la sincronización rápida.",
     mergeLayout: "Área de iluminación combinada",
     mergeWholeFan: "Ventilador completo",
     mergeSides: "Superior e inferior",
@@ -46,14 +49,16 @@ export default {
     portOrder: "Orden de los puertos",
     moveUp: "Mover hacia arriba",
     moveDown: "Mover hacia abajo",
-    hardwareGroupHint: "El modo, la velocidad, el brillo y la dirección se aplican al grupo o anillo completo. Los modos Estático y Respiración admiten un color distinto por ventilador.",
-    hardwareGroupFanHint: "Los ajustes de los ventiladores se conservan. Si hay efectos en conflicto, se usan los ajustes de grupo del último ventilador. Los colores compatibles de Estático y Respiración se combinan. Usa los efectos de grupo de abajo para configurar cada grupo y anillo.",
+    hardwareGroupHint:
+      "El modo, la velocidad, el brillo y la dirección se aplican al grupo o anillo completo. Los modos Estático y Respiración admiten un color distinto por ventilador.",
+    hardwareGroupFanHint:
+      "Los ajustes de los ventiladores se conservan. Si hay efectos en conflicto, se usan los ajustes de grupo del último ventilador. Los colores compatibles de Estático y Respiración se combinan. Usa los efectos de grupo de abajo para configurar cada grupo y anillo.",
     applyToAllZones: "Aplicar a todas las zonas",
     preset: "Preajuste",
     noPreset: "(ninguno)",
     deletePreset: "Eliminar preajuste",
     presetName: "Nombre del preajuste",
-    saveAs: "Guardar como"
+    saveAs: "Guardar como",
   },
   effect: {
     mode: "Modo",
@@ -62,7 +67,7 @@ export default {
     speed: "Velocidad",
     brightness: "Brillo",
     direction: "Dirección",
-    scope: "Ámbito"
+    scope: "Ámbito",
   },
   zoneEditor: {
     applyAllTitle: "¿Aplicar a todas las zonas?",
@@ -86,22 +91,26 @@ export default {
     ledCountLabel: "Cantidad de LED",
     resetTo: "Restablecer a {value}",
     resetLedCountTo: "Restablecer la cantidad de LED a {value}",
-    groupEffectsHint: "Los cambios se aplican a todos los ventiladores de este puerto. Guarda los cambios para aplicar la iluminación.",
-    mergedEffectsHint: "Un mismo efecto se aplica a todos los ventiladores de este controlador. Sigue el orden de los puertos. Solo algunos efectos se pueden combinar. Guarda los cambios para aplicar la iluminación.",
-    perFanHint: "Al editar los efectos individuales, estos reemplazan el efecto de grupo del puerto. Guarda los cambios para aplicar la iluminación.",
+    groupEffectsHint:
+      "Los cambios se aplican a todos los ventiladores de este puerto. Guarda los cambios para aplicar la iluminación.",
+    mergedEffectsHint:
+      "Un mismo efecto se aplica a todos los ventiladores de este controlador. Sigue el orden de los puertos. Solo algunos efectos se pueden combinar. Guarda los cambios para aplicar la iluminación.",
+    perFanHint:
+      "Al editar los efectos individuales, estos reemplazan el efecto de grupo del puerto. Guarda los cambios para aplicar la iluminación.",
     directHint: "Aplicar colores directos reemplaza la animación del grupo por el control directo de LED.",
     softwareHint: "Cada zona puede usar su propio efecto. Guarda los cambios para aplicar la iluminación.",
     swapLr: "Intercambiar izquierda/derecha",
-    swapTb: "Intercambiar arriba/abajo"
+    swapTb: "Intercambiar arriba/abajo",
   },
   regionEditor: {
-    migration: "Las animaciones se aplican a las regiones del dispositivo. Elige regiones de grupo para reemplazar la configuración existente por zona.",
+    migration:
+      "Las animaciones se aplican a las regiones del dispositivo. Elige regiones de grupo para reemplazar la configuración existente por zona.",
     useGroupRegions: "Usar regiones de grupo",
     swapTopBottom: "Intercambiar arriba y abajo",
     applyToAllSegments: "Aplicar a todos los segmentos",
     applyRegionToAll: "Aplicar esta región a todos",
     mixedEffects: "Efectos de región mixtos",
-    fan: "Ventilador {index}"
+    fan: "Ventilador {index}",
   },
   syncEditor: {
     description: "Ejecuta un efecto coordinado en varios dispositivos.",
@@ -111,33 +120,35 @@ export default {
     effect: "Efecto",
     needTwoDevices: "Elige al menos dos dispositivos compatibles para activar la sincronización rápida.",
     needSupportedEffect: "Elige un efecto compatible con todos los dispositivos activados.",
-    active: "La sincronización rápida controla los dispositivos activados a continuación. Guarda para aplicar los cambios.",
+    active:
+      "La sincronización rápida controla los dispositivos activados a continuación. Guarda para aplicar los cambios.",
     motherboardSyncEnabled: "Sincronización con la placa base activada",
     effectUnavailable: "Efecto no disponible",
     ledCount: "{count} LED",
     reverse: "Inverso",
-    forward: "Normal"
+    forward: "Normal",
   },
   openrgbRegions: {
     label: "Regiones interiores y exteriores de AL V2",
-    hint: "Separa los efectos internos y externos de cada grupo de ventiladores AL V2."
+    hint: "Separa los efectos internos y externos de cada grupo de ventiladores AL V2.",
   },
   openrgbFanZones: {
     label: "Una zona por ventilador inalámbrico",
-    hint: "Aplica efectos a cada ventilador por separado en lugar de aplicarlos a todo el grupo."
+    hint: "Aplica efectos a cada ventilador por separado en lugar de aplicarlos a todo el grupo.",
   },
   openrgbOptions: {
-    reconnectNote: "Al guardar un cambio, OpenRGB se vuelve a conectar. Después, vuelve a seleccionar los dispositivos afectados o crea sus perfiles de nuevo."
+    reconnectNote:
+      "Al guardar un cambio, OpenRGB se vuelve a conectar. Después, vuelve a seleccionar los dispositivos afectados o crea sus perfiles de nuevo.",
   },
   ledStrip: {
-    led: "LED {index}"
+    led: "LED {index}",
   },
   colorPicker: {
     choose: "Elegir color. Color actual: {color}",
     chooseNamed: "{label}: elegir color. Color actual: {color}",
     recent: "Recientes",
     presets: "Preajustes",
-    use: "Usar {color}"
+    use: "Usar {color}",
   },
   preview: {
     label: "Vista previa de la configuración de iluminación",
@@ -147,7 +158,7 @@ export default {
     unavailable: "No hay vista previa para esta configuración",
     pump: "Bomba",
     mbSync: "Sigue el conector RGB de la placa madre",
-    fan: "Ventilador {index}"
+    fan: "Ventilador {index}",
   },
   modes: {
     off: "Apagado",
@@ -249,7 +260,7 @@ export default {
     crossOver: "Cruce",
     parallel: "Paralelo",
     seaFlow: "Flujo marino",
-    echo: "Eco"
+    echo: "Eco",
   },
   directions: {
     clockwise: "Horario",
@@ -257,7 +268,7 @@ export default {
     up: "Arriba",
     down: "Abajo",
     spread: "Expandir",
-    gather: "Concentrar"
+    gather: "Concentrar",
   },
   scopes: {
     all: "Todos",
@@ -275,13 +286,15 @@ export default {
     segment3: "Segmento 3",
     segment4: "Segmento 4",
     segment5: "Segmento 5",
-    segment6: "Segmento 6"
+    segment6: "Segmento 6",
   },
   brightness: {
     lowest: "Mínimo",
     lower: "Bajo",
     normal: "Normal",
     higher: "Alto",
-    highest: "Máximo"
-  }
-} satisfies typeof en;
+    highest: "Máximo",
+  },
+};
+
+export default messages;

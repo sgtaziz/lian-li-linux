@@ -1,6 +1,6 @@
 import type en from "../en/common";
 
-export default {
+const messages: typeof en = {
   add: "Agregar",
   apply: "Aplicar",
   auto: "Automático",
@@ -40,5 +40,7 @@ export default {
   unavailable: "No disponible",
   unknown: "Desconocido",
   warning: "Advertencia",
-  yes: "Sí"
-} satisfies typeof en;
+  yes: "Sí",
+};
+
+export default messages;

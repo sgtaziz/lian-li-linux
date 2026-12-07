@@ -1,8 +1,9 @@
 import type en from "../en/devices";
 
-export default {
+const messages: typeof en = {
   page: {
-    switchTimeout: "{name}: el daemon no detectó la pantalla en su nuevo modo. Revisa las advertencias de conexión USB en el registro del daemon antes de reintentar."
+    switchTimeout:
+      "{name}: el daemon no detectó la pantalla en su nuevo modo. Revisa las advertencias de conexión USB en el registro del daemon antes de reintentar.",
   },
   hero: {
     connected: "Dispositivos conectados",
@@ -11,7 +12,7 @@ export default {
     cooling: "Ventiladores y bombas",
     lighting: "Iluminación",
     screens: "Pantallas",
-    hardware: "Hardware conectado"
+    hardware: "Hardware conectado",
   },
   summary: {
     fanGroupOne: "{count} grupo de ventiladores",
@@ -19,7 +20,7 @@ export default {
     lcdOne: "{count} LCD",
     lcdMany: "{count} LCD",
     other: "{count} de otro tipo",
-    none: "Sin dispositivos"
+    none: "Sin dispositivos",
   },
   card: {
     capFan: "Ventilador",
@@ -50,8 +51,10 @@ export default {
     takeOverContent: "Actualmente pertenece a otro controlador. Al tomar el control, se desconectará de esa PC.",
     pingFailed: "No se pudo contactar al dispositivo",
     useH264: "Usar H.264",
-    useH264Hint: "Desactiva esta opción para enviar fotogramas JPEG. En algunas pantallas pueden verse más nítidos, pero consumen más ancho de banda USB.",
-    h264OffHint: "H.264 está desactivado. Esta pantalla recibe fotogramas JPEG, que pueden verse más nítidos pero consumen más ancho de banda USB.",
+    useH264Hint:
+      "Desactiva esta opción para enviar fotogramas JPEG. En algunas pantallas pueden verse más nítidos, pero consumen más ancho de banda USB.",
+    h264OffHint:
+      "H.264 está desactivado. Esta pantalla recibe fotogramas JPEG, que pueden verse más nítidos pero consumen más ancho de banda USB.",
     h264Required: "Esta pantalla no admite fotogramas JPEG en modo escritorio, por lo que siempre usa H.264.",
     status: {
       switching: "Cambiando…",
@@ -63,8 +66,8 @@ export default {
       notBound: "Sin vincular",
       needsRebind: "Requiere volver a vincular",
       telemetryError: "Error de telemetría",
-      desktopMode: "Modo escritorio"
-    }
+      desktopMode: "Modo escritorio",
+    },
   },
   history: {
     fanSpeed: "Velocidad del ventilador",
@@ -73,13 +76,15 @@ export default {
     range: "{min} – {max}",
     summary: "{label} en los últimos 5 minutos, de {min} a {max}",
     collecting: "Recopilando lecturas…",
-    noReading: "Sin lectura actual"
+    noReading: "Sin lectura actual",
   },
   aio: {
     fan: "Ventilador {index}",
     controlUnavailable: "Canal de control no disponible",
-    pumpMbSyncUnavailable: "La sincronización con la placa base guardada no está disponible en este dispositivo. Elige otro modo para controlar la bomba.",
-    fanMbSyncUnavailable: "La sincronización con la placa base guardada no está disponible en este dispositivo. Elige otro modo para controlar este ventilador.",
+    pumpMbSyncUnavailable:
+      "La sincronización con la placa base guardada no está disponible en este dispositivo. Elige otro modo para controlar la bomba.",
+    fanMbSyncUnavailable:
+      "La sincronización con la placa base guardada no está disponible en este dispositivo. Elige otro modo para controlar este ventilador.",
     cpuTemp: "Temperatura de CPU",
     cpuLoad: "Carga de CPU",
     gpuTemp: "Temperatura de GPU",
@@ -98,16 +103,19 @@ export default {
     screenSection: "Pantalla",
     readoutsGroup: "Lecturas de sensores",
     lookGroup: "Apariencia de la pantalla",
-    textColorsGroup: "Colores del texto"
+    textColorsGroup: "Colores del texto",
   },
   family: {
     wirelessTx: "Adaptador transmisor inalámbrico",
     wirelessRx: "Adaptador receptor inalámbrico",
     wiredReceiver: "Controlador por cable",
-    desktopMode: "{name} (modo escritorio)"
+    desktopMode: "{name} (modo escritorio)",
   },
   wireless: {
     operationFailed: "Falló la operación inalámbrica",
-    operationPending: "La operación inalámbrica sigue pendiente. Actualiza la lista de dispositivos para comprobar su estado."
-  }
-} satisfies typeof en;
+    operationPending:
+      "La operación inalámbrica sigue pendiente. Actualiza la lista de dispositivos para comprobar su estado.",
+  },
+};
+
+export default messages;

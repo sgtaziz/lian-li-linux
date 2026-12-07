@@ -1,6 +1,6 @@
 import type en from "../en/lcd";
 
-export default {
+const messages: typeof en = {
   screenOffline: "Pantalla sin conexión",
   mediaTypes: {
     image: "Imagen",
@@ -9,7 +9,7 @@ export default {
     color: "Color sólido",
     sensor: "Medidor de sensor",
     custom: "Plantilla",
-    legacy: "Heredado"
+    legacy: "Heredado",
   },
   page: {
     hideCopies: "Ocultar copias",
@@ -23,7 +23,7 @@ export default {
     addHint: "Pulsa \"Agregar\" para configurar una pantalla.",
     selectHint: "Selecciona o agrega una pantalla para configurarla.",
     noTemplate: "Sin plantilla",
-    noFile: "Sin archivo"
+    noFile: "Sin archivo",
   },
   configCard: {
     screenSection: "Pantalla",
@@ -31,7 +31,8 @@ export default {
     renameTitle: "Cambiar el nombre de esta pantalla",
     unsaved: "Cambios sin guardar",
     saveAll: "Guardar todo",
-    saveAllTitle: "Guarda todos los cambios pendientes de la app, incluidos los de otras páginas, y envía la nueva configuración a este LCD",
+    saveAllTitle:
+      "Guarda todos los cambios pendientes de la app, incluidos los de otras páginas, y envía la nueva configuración a este LCD",
     saved: "Guardado y enviado al LCD",
     saveFailed: "No se pudo guardar: {error}",
     deleteTitle: "Eliminar configuración del LCD",
@@ -42,7 +43,7 @@ export default {
     mediaTypeOptions: {
       solidColor: "Color sólido",
       sensorGauge: "Medidor de sensor",
-      customTemplate: "Plantilla personalizada"
+      customTemplate: "Plantilla personalizada",
     },
     fps: "FPS",
     updateInterval: "Intervalo de actualización (ms)",
@@ -55,7 +56,7 @@ export default {
     fitOptions: {
       stretch: "Estirar",
       contain: "Ajustar",
-      cover: "Rellenar"
+      cover: "Rellenar",
     },
     zoom: "Zoom",
     dragHint: "Arrastra la vista previa para mover la imagen y usa la rueda para ajustar el zoom.",
@@ -85,20 +86,21 @@ export default {
     deleteTemplateTitle: "¿Eliminar plantilla?",
     deleteTemplateContent: "Esta plantilla se eliminará permanentemente y se quitará de todas las entradas LCD.",
     removeEntryTitle: "¿Quitar entrada LCD?",
-    removeEntryContent: "Se quitará de la configuración la entrada de {name}."
+    removeEntryContent: "Se quitará de la configuración la entrada de {name}.",
   },
   cleaner: {
     cancelPreparationTitle: "Cancelar la preparación de la limpieza de píxeles",
     stopTitle: "Detener acondicionamiento de píxeles (restan {remaining})",
     runTitle: "Ejecutar acondicionamiento de píxeles para reducir la retención de imagen",
     preparing: "Preparando la limpieza de píxeles…",
-    inProgress: "Acondicionamiento de píxeles en curso (restan {remaining}, brillo al 75 %). La configuración de pantalla está bloqueada durante el proceso.",
+    inProgress:
+      "Acondicionamiento de píxeles en curso (restan {remaining}, brillo al 75 %). La configuración de pantalla está bloqueada durante el proceso.",
     remaining: "{minutes} min {seconds} s",
     durations: {
       quick: "15 minutos (limpieza rápida)",
       recommended: "30 minutos (recomendado)",
       deep: "60 minutos (acondicionamiento profundo)",
-      heavy: "120 minutos (recuperación de retención intensa)"
+      heavy: "120 minutos (recuperación de retención intensa)",
     },
     started: "Limpieza de píxeles iniciada durante {minutes} minutos con brillo al 75 %",
     cancelled: "Se canceló la preparación de la limpieza de píxeles",
@@ -110,7 +112,7 @@ export default {
     anotherPreparing: "Se está preparando otra limpieza",
     noSessionId: "El daemon no devolvió un ID de sesión",
     preparationTimedOut: "La preparación de la limpieza de píxeles agotó el tiempo de espera",
-    activationUnconfirmed: "El daemon no confirmó la activación"
+    activationUnconfirmed: "El daemon no confirmó la activación",
   },
   brightnessFailed: "No se pudo ajustar el brillo del LCD",
   picker: {
@@ -121,7 +123,7 @@ export default {
     chooseImages: "Elige imágenes: {extensions}.",
     chooseVideos: "Elige videos: {extensions}.",
     chooseGifAnimations: "Elige animaciones GIF: {extensions}.",
-    chooseAnimations: "Elige videos y animaciones: {extensions}."
+    chooseAnimations: "Elige videos y animaciones: {extensions}.",
   },
   gauge: {
     label: "Etiqueta",
@@ -148,7 +150,7 @@ export default {
     sweepAngle: "Ángulo de barrido",
     outerRadius: "Radio exterior",
     thickness: "Grosor",
-    cornerRadius: "Radio de las esquinas"
+    cornerRadius: "Radio de las esquinas",
   },
   mediaAccess: {
     checking: "Comprobando acceso a archivos…",
@@ -168,13 +170,14 @@ export default {
     modes: {
       user: "usuario",
       system: "sistema",
-      unknown: "desconocido"
+      unknown: "desconocido",
     },
-    showing: "Se muestran {shown} de {total} problemas."
+    showing: "Se muestran {shown} de {total} problemas.",
   },
   managedImport: {
     title: "Copias multimedia administradas",
-    description: "Copia el contenido seleccionado y los recursos de las plantillas al almacenamiento administrado por el daemon. Los originales no se modifican. Las importaciones nativas requieren autorización. Distrobox admite ambos modos del daemon con la misma cuenta y dentro del mismo contenedor.",
+    description:
+      "Copia el contenido seleccionado y los recursos de las plantillas al almacenamiento administrado por el daemon. Los originales no se modifican. Las importaciones nativas requieren autorización. Distrobox admite ambos modos del daemon con la misma cuenta y dentro del mismo contenedor.",
     copy: "Copiar al almacenamiento administrado",
     check: "Comprobar progreso de importación",
     incompleteTitle: "Completa estas pantallas antes de copiar",
@@ -194,13 +197,15 @@ export default {
     submitting: "Enviando solicitud de copia administrada…",
     submitted: "Solicitud enviada. Puede aparecer una ventana de autenticación del escritorio.",
     notConfirmed: "No se confirmó el envío. Comprueba el progreso de la importación antes de reintentar.",
-    staged: "Las rutas copiadas están preparadas. Guarda la configuración para aplicarlas o vuelve a cargar para descartar estos borradores."
+    staged:
+      "Las rutas copiadas están preparadas. Guarda la configuración para aplicarlas o vuelve a cargar para descartar estos borradores.",
   },
   startupImage: {
     pickerTitle: "Elegir imagen de inicio",
     pickerFilter: "Imágenes estáticas (PNG, JPEG, BMP)",
     title: "Imagen de inicio",
-    wirelessHint: "Carga inalámbrica H2 experimental. La reproducción por USB se pausa durante la transferencia y se reanuda después. No se verificó la persistencia al encender.",
+    wirelessHint:
+      "Carga inalámbrica H2 experimental. La reproducción por USB se pausa durante la transferencia y se reanuda después. No se verificó la persistencia al encender.",
     hint: "Guarda una imagen para mostrar al iniciar. La reproducción se pausa durante la carga.",
     jpegBudget: "La calidad JPEG se ajusta automáticamente al límite de {bytes} bytes de la pantalla.",
     chooseImage: "Elegir imagen…",
@@ -215,14 +220,18 @@ export default {
     statusFailed: "No se pudo leer el estado de la carga: {error}",
     refreshDaemon: "Actualiza la conexión con el daemon antes de cargar.",
     daemonDisconnected: "El daemon se desconectó. Comprueba la imagen de inicio antes de reintentar.",
-    wirelessTransferred: "Transferencia inalámbrica confirmada. El guardado y la visualización al encender aún requieren verificación con el hardware.",
+    wirelessTransferred:
+      "Transferencia inalámbrica confirmada. El guardado y la visualización al encender aún requieren verificación con el hardware.",
     transferred: "Imagen transferida. Apaga y enciende la pantalla para comprobar la imagen de inicio.",
-    transferredUnconfirmed: "Imagen transferida. La pantalla no confirmó la carga. Apágala y enciéndela para comprobar la imagen de inicio.",
+    transferredUnconfirmed:
+      "Imagen transferida. La pantalla no confirmó la carga. Apágala y enciéndela para comprobar la imagen de inicio.",
     wirelessCancelled: "Carga cancelada. Es posible que una imagen ya enviada se guarde de todas formas.",
     cancelled: "Cancelado antes de la transferencia.",
     uploading: "Cargando. Mantén la pantalla conectada.",
     preparing: "Preparando la carga…",
     requestCancel: "Solicitar cancelación",
-    upload: "Cargar imagen de inicio"
-  }
-} satisfies typeof en;
+    upload: "Cargar imagen de inicio",
+  },
+};
+
+export default messages;

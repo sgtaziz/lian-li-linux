@@ -1,8 +1,10 @@
 import type en from "../en/language";
 
-export default {
+const messages: typeof en = {
   title: "Idioma",
   label: "Idioma de la interfaz",
   system: "Predeterminado del sistema",
-  hint: "Los mensajes del daemon o del sistema que no tengan traducción se muestran en inglés."
-} satisfies typeof en;
+  hint: "Los mensajes del daemon o del sistema que no tengan traducción se muestran en inglés.",
+};
+
+export default messages;

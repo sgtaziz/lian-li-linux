@@ -1,6 +1,6 @@
 import type en from "../en/nav";
 
-export default {
+const messages: typeof en = {
   appName: "Lian Li Linux",
   devices: "Dispositivos",
   lcd: "LCD",
@@ -8,5 +8,7 @@ export default {
   rgb: "RGB",
   aio: "AIO",
   settings: "Configuración",
-  installation: "Estado de la instalación"
-} satisfies typeof en;
+  installation: "Estado de la instalación",
+};
+
+export default messages;

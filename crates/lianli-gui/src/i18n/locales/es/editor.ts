@@ -1,6 +1,6 @@
 import type en from "../en/editor";
 
-export default {
+const messages: typeof en = {
   window: {
     editorTitle: "Editor de plantillas",
     browserTitle: "Explorador de plantillas",
@@ -19,13 +19,13 @@ export default {
     nameExists: "Ya existe una plantilla llamada '{name}'.",
     saveFailed: "No se pudo guardar: {error}",
     unsavedTitle: "¿Guardar los cambios de la plantilla?",
-    unsavedBody: "Los cambios en «{name}» se perderán si cierras el editor sin guardar."
+    unsavedBody: "Los cambios en «{name}» se perderán si cierras el editor sin guardar.",
   },
   canvas: {
-    renderingPreview: "Generando vista previa…"
+    renderingPreview: "Generando vista previa…",
   },
   fonts: {
-    default: "(Predeterminada)"
+    default: "(Predeterminada)",
   },
   widgetList: {
     addWidget: "Agregar elemento",
@@ -34,7 +34,7 @@ export default {
     delete: "Eliminar (Supr)",
     empty: "Aún no hay elementos.",
     hintNudge: "Flechas: mover · Mayús+Flechas: ×10",
-    hintShortcuts: "Ctrl+C/V: copiar/pegar · Ctrl+D: duplicar · Supr: eliminar"
+    hintShortcuts: "Ctrl+C/V: copiar/pegar · Ctrl+D: duplicar · Supr: eliminar",
   },
   kinds: {
     label: "Etiqueta",
@@ -48,7 +48,7 @@ export default {
     video: "Video",
     clockDigital: "Reloj digital",
     clockAnalog: "Reloj analógico",
-    sparkline: "Minigráfico"
+    sparkline: "Minigráfico",
   },
   properties: {
     common: "General",
@@ -70,16 +70,16 @@ export default {
     align: {
       left: "Izquierda",
       center: "Centro",
-      right: "Derecha"
+      right: "Derecha",
     },
     fit: {
       stretch: "Estirar",
       contain: "Ajustar",
-      cover: "Rellenar"
+      cover: "Rellenar",
     },
     orientation: {
       horizontal: "Horizontal",
-      vertical: "Vertical"
+      vertical: "Vertical",
     },
     sources: {
       command: "comando ({cmd})",
@@ -97,7 +97,7 @@ export default {
       diskWrite: "Disco {device}: escritura (MB/s)",
       fallback: "fuente",
       unbound: "No disponible ({category})",
-      pump: "Bomba ({device}) (RPM)"
+      pump: "Bomba ({device}) (RPM)",
     },
     fields: {
       text: "Texto",
@@ -188,8 +188,8 @@ export default {
       minorTickLengthPct: "Longitud de las marcas menores (%)",
       hourTickWidth: "Ancho de las marcas de horas",
       minorTickWidth: "Ancho de las marcas menores",
-      hubRadius: "Radio del centro"
-    }
+      hubRadius: "Radio del centro",
+    },
   },
   browser: {
     title: "Explorador de plantillas",
@@ -220,19 +220,25 @@ export default {
     invalidCatalog: "El catálogo debe contener como máximo 128 plantillas con ID únicos y metadatos válidos",
     previewCacheFull: "Se alcanzó el límite de caché de vistas previas",
     previewError: "{error}. Pulsa Actualizar para volver a cargar las vistas previas.",
-    installUnconfirmedMayFinish: "No se pudo confirmar la instalación: {error}. Pulsa Comprobar instalación antes de reintentar; el daemon aún podría terminar el trabajo.",
-    installUnconfirmed: "No se pudo confirmar la instalación: {error}. Pulsa Comprobar instalación antes de reintentar.",
+    installUnconfirmedMayFinish:
+      "No se pudo confirmar la instalación: {error}. Pulsa Comprobar instalación antes de reintentar; el daemon aún podría terminar el trabajo.",
+    installUnconfirmed:
+      "No se pudo confirmar la instalación: {error}. Pulsa Comprobar instalación antes de reintentar.",
     noInstallRecorded: "Este daemon no tiene ninguna instalación de catálogo registrada.",
     statusUnavailable: "Estado de instalación no disponible: {error}. Pulsa Comprobar instalación para reintentar.",
     installSaved: "Se guardó {id}.",
     installing: "Instalando {id}… Si cierras esta ventana, el daemon continuará la instalación.",
-    installChanged: "El daemon o la instalación cambió. Vuelve a cargar las plantillas y comprueba el estado de instalación más reciente",
-    sensorsUnavailable: "No se pudieron leer los sensores de la plantilla: {error}. Vuelve a instalarla para reintentar.",
-    templateChecksum: "La plantilla descargada no coincide con el catálogo. Actualiza el catálogo y vuelve a intentarlo"
+    installChanged:
+      "El daemon o la instalación cambió. Vuelve a cargar las plantillas y comprueba el estado de instalación más reciente",
+    sensorsUnavailable:
+      "No se pudieron leer los sensores de la plantilla: {error}. Vuelve a instalarla para reintentar.",
+    templateChecksum:
+      "La plantilla descargada no coincide con el catálogo. Actualiza el catálogo y vuelve a intentarlo",
   },
   sensorBinding: {
     title: "Sensores para {name}",
-    hint: "Los sensores detectados están preseleccionados. Las lecturas marcadas como No disponible muestran N/A hasta que elijas un sensor en el editor.",
+    hint:
+      "Los sensores detectados están preseleccionados. Las lecturas marcadas como No disponible muestran N/A hasta que elijas un sensor en el editor.",
     unavailable: "No disponible (muestra N/A)",
     detected: "Sensor detectado",
     categories: {
@@ -251,7 +257,9 @@ export default {
       networkRx: "Descarga de red",
       networkTx: "Subida de red",
       diskRead: "Lectura de disco",
-      diskWrite: "Escritura de disco"
-    }
-  }
-} satisfies typeof en;
+      diskWrite: "Escritura de disco",
+    },
+  },
+};
+
+export default messages;
