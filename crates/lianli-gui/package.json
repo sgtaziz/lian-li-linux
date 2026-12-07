@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "vite --mode mock",
-    "build": "vue-tsc --noEmit && vite build && node scripts/stamp-build.mjs",
+    "build": "vue-tsc --noEmit && node scripts/check-locales.mjs && vite build && node scripts/stamp-build.mjs",
     "build:nocheck": "vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",

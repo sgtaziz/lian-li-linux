@@ -21,6 +21,7 @@ function readStored(): LanguagePreference | null {
 
 function systemLocale(): AppLocale {
   const preferred = navigator.languages?.[0] ?? navigator.language ?? "";
+  if (/^es(?:[-_]|$)/i.test(preferred)) return "es";
   return preferred.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
 }
 
