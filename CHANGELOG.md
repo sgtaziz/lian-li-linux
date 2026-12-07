@@ -9,6 +9,9 @@ Regenerate rather than editing by hand.
 - **lcd**: Non-monotonic sensor frame indices causing stalled LCD updates  ([#314](https://github.com/sgtaziz/lian-li-linux/pull/314))
 - **fans**: List AIO curve users (fixes [#311](https://github.com/sgtaziz/lian-li-linux/issues/311))
 
+### Other changes
+- Add Latin American Spanish localization  ([#312](https://github.com/sgtaziz/lian-li-linux/pull/312))
+
 ## v1.3.3 — 2026-11-27
 
 ### Features
