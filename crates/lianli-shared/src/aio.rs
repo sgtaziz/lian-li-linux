@@ -217,8 +217,8 @@ fn rgba_white() -> [u8; 4] {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AioConfig {
-    #[serde(default = "default_pump_speed")]
-    pub pump_target_rpm: FanSpeed,
+    #[serde(default = "default_pump_speed", alias = "pump_target_rpm")]
+    pub pump_speed: FanSpeed,
     #[serde(default = "default_fan_speeds")]
     pub fan_speeds: [FanSpeed; 4],
     #[serde(default)]
@@ -252,7 +252,7 @@ fn default_cpu_load_source() -> Option<SensorSourceConfig> {
 impl Default for AioConfig {
     fn default() -> Self {
         Self {
-            pump_target_rpm: default_pump_speed(),
+            pump_speed: default_pump_speed(),
             fan_speeds: default_fan_speeds(),
             theme_index: 0,
             brightness: default_brightness(),
@@ -316,8 +316,17 @@ mod tests {
     #[test]
     fn defaults_are_device_managed() {
         let cfg: AioConfig = serde_json::from_str("{}").unwrap();
-        assert!(cfg.pump_target_rpm.is_off());
+        assert!(cfg.pump_speed.is_off());
         assert!(cfg.fan_speeds.iter().all(|s| s.is_off()));
+    }
+
+    #[test]
+    fn pump_speed_reads_the_old_pump_target_rpm_key() {
+        let cfg: AioConfig = serde_json::from_str(r#"{"pump_target_rpm":127}"#).unwrap();
+        assert!(matches!(cfg.pump_speed, FanSpeed::Constant(127)));
+        assert!(serde_json::to_string(&cfg)
+            .unwrap()
+            .contains("\"pump_speed\":127"));
     }
 
     #[test]

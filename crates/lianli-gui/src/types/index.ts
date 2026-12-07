@@ -535,7 +535,7 @@ export interface RgbPreset {
 
 // ─── AIO ──────────────────────────────────────────────────────────────────────
 export interface AioConfig {
-  pump_target_rpm: FanSpeed;
+  pump_speed: FanSpeed;
   fan_speeds: FanSpeed[];
   theme_index: number;
   brightness: number;

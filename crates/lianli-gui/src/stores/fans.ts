@@ -58,7 +58,7 @@ export const useFansStore = defineStore("fans", () => {
     if (speed.startsWith("__mb_sync__:")) {
       return tr("fans.speedMode.mbSyncSource", { source: speed.slice("__mb_sync__:".length) });
     }
-    if (speed === "off" || speed === "") return tr("common.off");
+    if (speed === "off" || speed === "") return tr("fans.groupCard.modeDevice");
     if (curves.includes(speed)) return tr("fans.speedMode.curve", { name: speed });
     return speed;
   }

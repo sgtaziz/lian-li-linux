@@ -87,7 +87,7 @@ const assignmentGroups = computed(() => {
 });
 
 const allFanModeOptions = computed(() => [
-  { label: t("common.off"), value: "off" },
+  { label: t("fans.groupCard.modeDevice"), value: "off" },
   ...curves.value.map((c) => ({ label: t("fans.speedMode.curve", { name: c.name }), value: `curve:${c.name}` })),
   { label: t("fans.speedMode.constantPwm"), value: "constant" },
   // Shown only to label uniform MB Sync; each device chooses its own sync source.
@@ -124,7 +124,7 @@ const allFansKindOptions = computed(() => [
   },
   { value: "fixed" as const, label: t("fans.groupCard.modeFixed") },
   { value: "mb" as const, label: t("fans.groupCard.modeMbSync"), disabled: true, title: t("fans.live.allFansMbTitle") },
-  { value: "off" as const, label: t("common.off") },
+  { value: "off" as const, label: t("fans.groupCard.modeDevice"), title: t("fans.groupCard.modeDeviceHint") },
 ]);
 
 function onAllFansKind(kind: ModeKind) {
@@ -202,7 +202,27 @@ function fanGroupUsers(name: string): string[] {
   });
 }
 
-const curveUsers = computed(() => (current.value?.name && config.fanCurveRuns(current.value) ? fanGroupUsers(current.value.name) : []));
+function aioUsers(name: string): string[] {
+  if (isSpeedModeKey(name)) return [];
+  return Object.entries(config.config.aio).flatMap(([deviceId, aio]) => {
+    const device = devices.byId(deviceId);
+    const fans = aio.fan_speeds.slice(0, device?.fan_count ?? aio.fan_speeds.length).filter((speed) => speed === name).length;
+    const pump = aio.pump_speed === name;
+    if (!fans && !pump) return [];
+    if (!device) return [t("fans.page.curveUserOffline", { device: deviceId })];
+    const label = names.label(deviceId, device.name);
+    return [
+      ...(pump ? [t("fans.page.curveUserPump", { label })] : []),
+      ...(fans ? [t(fans === 1 ? "fans.page.curveUserOneFan" : "fans.page.curveUserFans", { label, count: fans })] : []),
+    ];
+  });
+}
+
+const curveUsers = computed(() =>
+  current.value?.name && config.fanCurveRuns(current.value)
+    ? [...fanGroupUsers(current.value.name), ...aioUsers(current.value.name)]
+    : [],
+);
 
 const sensorOptions = computed(() => enumerateSensorsAsOptions(config.sensors, true, true));
 
