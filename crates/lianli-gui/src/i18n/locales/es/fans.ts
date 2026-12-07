@@ -23,9 +23,10 @@ const messages: typeof en = {
     usedBySeparator: ", ",
     curveUserOneFan: "{label} ({count} ventilador)",
     curveUserFans: "{label} ({count} ventiladores)",
+    curveUserPump: "{label} (bomba)",
     curveUserOffline: "{device} (sin conexión)",
     unknownDevice: "Dispositivo desconocido",
-    noFansUseCurve: "Ningún ventilador usa esta curva",
+    noFansUseCurve: "Ningún ventilador ni bomba usa esta curva",
     noCurves:
       "No hay curvas de ventilador. Haz clic en «Agregar» para partir de una plantilla o de una curva en blanco.",
     fanSpeedAssignments: "Asignación de velocidades de ventilación",
@@ -86,6 +87,8 @@ const messages: typeof en = {
     modeCurve: "Curva",
     modeFixed: "Fija",
     modeMbSync: "Placa madre",
+    modeDevice: "Dispositivo",
+    modeDeviceHint: "El daemon no ajusta esta velocidad, así que el dispositivo mantiene su propia configuración.",
     noCurves: "Crea primero una curva de ventilador",
     curveUnavailable: "Crea una curva para poder usar este modo.",
     mbUnavailable:

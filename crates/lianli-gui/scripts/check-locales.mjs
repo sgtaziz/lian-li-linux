@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
@@ -12,7 +13,7 @@ require.extensions[".ts"] = (module, filename) => {
 };
 
 const localesDir = new URL("../src/i18n/locales/", import.meta.url);
-const load = (locale) => flatten(require(new URL(`${locale}/index.ts`, localesDir).pathname).default);
+const load = (locale) => flatten(require(fileURLToPath(new URL(`${locale}/index.ts`, localesDir))).default);
 
 function flatten(value, prefix = "", result = {}) {
   for (const [key, entry] of Object.entries(value)) {
