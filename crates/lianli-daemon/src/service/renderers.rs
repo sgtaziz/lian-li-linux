@@ -168,6 +168,16 @@ fn initialize_jpeg_frame(
     }
 }
 
+fn publish_sensor_frame(current: &mut FrameInfo, rendered: Option<FrameInfo>) {
+    let next_index = current.frame_index + 1;
+    if let Some(mut frame) = rendered {
+        frame.frame_index = next_index;
+        *current = frame;
+    } else {
+        current.frame_index = next_index;
+    }
+}
+
 impl AsyncSensorRenderer {
     pub(super) fn request_stop(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
@@ -215,11 +225,8 @@ impl AsyncSensorRenderer {
                     break;
                 }
                 match asset_clone.render_frame(keep_alive_on_no_change) {
-                    Ok(Some(new_frame)) => {
-                        *frame_clone.lock() = new_frame;
-                    }
-                    Ok(None) => {
-                        frame_clone.lock().frame_index += 1;
+                    Ok(rendered) => {
+                        publish_sensor_frame(&mut frame_clone.lock(), rendered);
                     }
                     Err(err) => {
                         warn!("sensor background render failed: {err}");
@@ -1025,5 +1032,49 @@ mod pacing_tests {
             assert!(Instant::now() >= deadline);
         });
         worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sensor_frame_tests {
+    use super::*;
+
+    #[test]
+    fn sensor_frame_index_remains_monotonic() {
+        let mut current = FrameInfo {
+            data: vec![74],
+            frame_index: 1,
+        };
+
+        for expected in 2..=11 {
+            publish_sensor_frame(&mut current, None);
+            assert_eq!(current.frame_index, expected);
+            assert_eq!(current.data, vec![74]);
+        }
+
+        publish_sensor_frame(
+            &mut current,
+            Some(FrameInfo {
+                data: vec![76],
+                frame_index: 2,
+            }),
+        );
+
+        assert_eq!(current.frame_index, 12);
+        assert_eq!(current.data, vec![76]);
+
+        publish_sensor_frame(&mut current, None);
+        assert_eq!(current.frame_index, 13);
+
+        publish_sensor_frame(
+            &mut current,
+            Some(FrameInfo {
+                data: vec![78],
+                frame_index: 3,
+            }),
+        );
+
+        assert_eq!(current.frame_index, 14);
+        assert_eq!(current.data, vec![78]);
     }
 }
