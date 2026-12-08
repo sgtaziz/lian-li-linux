@@ -3,11 +3,22 @@
 Generated from git history by git-cliff (see .github/cliff.toml).
 Regenerate rather than editing by hand.
 
+## v1.3.5 — 2026-12-08
+
+### Features
+- **evdi**: Support Hermes-KMS UAPI 15  (`fabb2dc`)
+
+### Fixes
+- **tl-lcd**: Accept TURZX modes beyond the reported max size (fixes [#317](https://github.com/sgtaziz/lian-li-linux/issues/317))
+
 ## v1.3.4 — 2026-12-07
 
 ### Fixes
 - **lcd**: Non-monotonic sensor frame indices causing stalled LCD updates  ([#314](https://github.com/sgtaziz/lian-li-linux/pull/314))
 - **fans**: List AIO curve users (fixes [#311](https://github.com/sgtaziz/lian-li-linux/issues/311))
+
+### Other changes
+- Add Latin American Spanish localization  ([#312](https://github.com/sgtaziz/lian-li-linux/pull/312))
 
 ## v1.3.3 — 2026-11-27
 
