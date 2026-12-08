@@ -149,7 +149,7 @@ fn node_access(path: &Path, number: u64) -> Result<bool> {
         "{} is not the character device reported by sysfs",
         path.display()
     );
-    crate::runtime_health::effective_access(&file)
+    crate::runtime_health::effective_access(&file, libc::R_OK | libc::W_OK)
 }
 
 fn device_access(

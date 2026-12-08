@@ -246,7 +246,7 @@ the app's diagnostic export and daemon logs. Review those extra logs before shar
 ## Hermes-KMS interface baseline
 
 The implementation is pinned to Hermes-KMS commit
-`7fbdd011cc74a57c52e1beea0f98c10c5fd5f198`, UAPI 13. Other UAPI
+`43f7d57389bd6cb692f3e16505be2f2106d01312` and accepts UAPI 13 and 15. Other UAPI
 versions fail the compatibility check. Driver/module installation is separate
 from installing this application.
 
@@ -255,9 +255,12 @@ version query receive private ioctls. The implementation accepts host/general
 devices, rejects private-session devices and claims only an idle output.
 Dynamic device indices are not assumed to be dense or stable. Ownership is tied
 to the open descriptor and kernel session; closing it revokes that ownership.
-No DRM-master acquisition or module topology changes are used.
+No DRM-master acquisition or module topology changes are used. Render nodes are
+opened read-only. With UAPI 15 the output is claimed as SDR only, so the
+compositor cannot enable HDR on a panel that cannot display it. UAPI 14 can
+capture HDR frames without that option, so it is rejected.
 
-Installation Health checks effective read/write permission on visible Hermes host
+Installation Health checks effective read permission on visible Hermes host
 render nodes using the desktop process credentials, including ACL masks. This is
 a metadata-only check and does not open a capture session. Private-session nodes
 are excluded. A Distrobox check reflects the nodes and credentials visible inside
@@ -268,7 +271,7 @@ The supplied `60-lianli.rules` includes a targeted ACL-mask workaround. It match
 unassigned host nodes and the legacy static general node by their sysfs identity,
 not a fixed render-node number. Private sessions and explicitly assigned nodes
 retain the driver's access policy. Root ownership/group and active-seat ACLs are
-preserved. A final `0660` mode keeps the mask writable despite later driver rules
+preserved. A final `0640` mode keeps the mask readable despite later driver rules
 setting `0600`; it does not grant the `render` or `lianli` groups access.
 
 The workaround addresses the interaction between the driver's mode reset and
@@ -320,7 +323,7 @@ are recorded in the helper journal. Hyprland capture remains CPU-based. Actual
 colors, cursor placement, GPU compatibility and performance still require the
 hardware matrix; this implementation does not establish universal zero-copy support.
 
-Protocol source: [pinned public header](https://github.com/MrOz59/Hermes-KMS/blob/7fbdd011cc74a57c52e1beea0f98c10c5fd5f198/include/uapi/drm/hermes_kms_drm.h),
-[driver behavior](https://github.com/MrOz59/Hermes-KMS/blob/7fbdd011cc74a57c52e1beea0f98c10c5fd5f198/kernel/hermes-kms/hermes_kms.c).
+Protocol source: [pinned public header](https://github.com/MrOz59/Hermes-KMS/blob/43f7d57389bd6cb692f3e16505be2f2106d01312/include/uapi/drm/hermes_kms_drm.h),
+[driver behavior](https://github.com/MrOz59/Hermes-KMS/blob/43f7d57389bd6cb692f3e16505be2f2106d01312/kernel/hermes-kms/hermes_kms.c).
 The public ABI declarations retain their GPL-2.0 with Linux-syscall-note notice;
 the independent userspace implementation remains MIT-licensed.

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
-// Layouts follow Hermes-KMS 7fbdd011cc74a57c52e1beea0f98c10c5fd5f198, UAPI 13.
+// Layouts follow Hermes-KMS 43f7d57389bd6cb692f3e16505be2f2106d01312, UAPI 15.
 
-pub const UAPI_VERSION: u32 = 13;
 pub const DRIVER_NAME: &[u8] = b"hermes-kms";
-pub const REQUIRED_CAPS: u64 = (1 << 0)
+pub const CAP_SDR_ONLY_OUTPUT: u64 = 1 << 19;
+pub const SET_OUTPUT_SDR_ONLY: u32 = 1 << 0;
+const BASE_CAPS: u64 = (1 << 0)
     | (1 << 1)
     | (1 << 4)
     | (1 << 5)
@@ -15,6 +16,15 @@ pub const REQUIRED_CAPS: u64 = (1 << 0)
     | (1 << 14)
     | (1 << 15)
     | (1 << 35);
+
+// UAPI 14 can capture HDR frames but cannot ask for an SDR-only output.
+pub fn required_caps(uapi: u32) -> Option<u64> {
+    match uapi {
+        13 => Some(BASE_CAPS),
+        15 => Some(BASE_CAPS | CAP_SDR_ONLY_OUTPUT),
+        _ => None,
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -264,5 +274,13 @@ mod tests {
         assert_eq!(offset_of!(AcquireCursor, reserved), 176);
         assert_eq!(size_of::<WaitUpdate>(), 112);
         assert_eq!(WaitUpdate::IOCTL, 0xc070644b);
+    }
+
+    #[test]
+    fn uapi_15_requires_sdr_only_output_and_uapi_14_is_rejected() {
+        assert_eq!(required_caps(13), Some(BASE_CAPS));
+        assert_eq!(required_caps(14), None);
+        assert_eq!(required_caps(15), Some(BASE_CAPS | CAP_SDR_ONLY_OUTPUT));
+        assert_eq!(required_caps(16), None);
     }
 }

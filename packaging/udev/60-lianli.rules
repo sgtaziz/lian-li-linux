@@ -118,7 +118,7 @@ ACTION=="add", SUBSYSTEM=="module", KERNEL=="evdi", \
 # evdi DRM cards accessible to users
 SUBSYSTEM=="drm", KERNEL=="card*", SUBSYSTEMS=="platform", DRIVERS=="evdi", MODE="0660", GROUP="lianli", TAG+="uaccess", TAG+="lianli"
 
-# Keep the seat ACL mask effective despite later Hermes MODE="0600" rules.
+# Keep a read-only seat ACL mask despite later Hermes MODE="0600" rules.
 # Root group only. Exclude private sessions and explicitly assigned devices.
-ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms*/drm/renderD*", ATTRS{hermes_kms_role}=="host", ATTRS{hermes_kms_access_uid}=="", OWNER="root", GROUP="root", MODE:="0660", TAG+="uaccess", RUN{builtin}+="uaccess"
-ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms/drm/renderD*", ATTRS{hermes_kms_role}=="general", ATTRS{hermes_kms_access_uid}=="", OWNER="root", GROUP="root", MODE:="0660", TAG+="uaccess", RUN{builtin}+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms*/drm/renderD*", ATTRS{hermes_kms_role}=="host", ATTRS{hermes_kms_access_uid}=="", OWNER="root", GROUP="root", MODE:="0640", TAG+="uaccess", RUN{builtin}+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms/drm/renderD*", ATTRS{hermes_kms_role}=="general", ATTRS{hermes_kms_access_uid}=="", OWNER="root", GROUP="root", MODE:="0640", TAG+="uaccess", RUN{builtin}+="uaccess"

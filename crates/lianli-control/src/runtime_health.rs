@@ -44,16 +44,19 @@ fn access(path: &Path) -> Result<(u32, bool)> {
         metadata.is_file(),
         "The shared ownership lock is not a regular file"
     );
-    Ok((metadata.gid(), effective_access(&file)?))
+    Ok((
+        metadata.gid(),
+        effective_access(&file, libc::R_OK | libc::W_OK)?,
+    ))
 }
 
-pub(crate) fn effective_access(file: &std::fs::File) -> Result<bool> {
+pub(crate) fn effective_access(file: &std::fs::File, mode: libc::c_int) -> Result<bool> {
     let result = unsafe {
         libc::syscall(
             libc::SYS_faccessat2,
             file.as_raw_fd(),
             c"".as_ptr(),
-            libc::R_OK | libc::W_OK,
+            mode,
             libc::AT_EACCESS | libc::AT_EMPTY_PATH,
         )
     };
@@ -310,7 +313,7 @@ fn hermes_access_at(sysfs: &Path, nodes: &Path, uid: u32) -> Option<Installation
                 file.metadata()?.file_type().is_char_device(),
                 "Not a DRM device node"
             );
-            effective_access(&file)
+            effective_access(&file, libc::R_OK)
         })();
         match access {
             Ok(true) => checked += 1,
@@ -327,14 +330,14 @@ fn hermes_access_at(sysfs: &Path, nodes: &Path, uid: u32) -> Option<Installation
         (
             CheckState::Failed,
             format!(
-                "Read/write access denied: {}. Effective UID {uid}, including ACL masks.",
+                "Read access denied: {}. Effective UID {uid}, including ACL masks.",
                 denied.join(", ")
             ),
         )
     } else if !unknown.is_empty() {
         (CheckState::Unavailable, unknown.join(". "))
     } else {
-        (CheckState::Passed, format!("Read/write permission granted for {checked} host render node(s). Capture compatibility is checked at startup."))
+        (CheckState::Passed, format!("Read permission granted for {checked} host render node(s). Capture compatibility is checked at startup."))
     };
     let (message_key, remediation) = if state == CheckState::Passed {
         ("control.hermesAccessGranted", String::new())

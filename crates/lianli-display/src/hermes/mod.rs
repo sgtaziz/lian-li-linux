@@ -39,7 +39,6 @@ impl Node {
         );
         let file = OpenOptions::new()
             .read(true)
-            .write(true)
             .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
             .open(path)?;
         ensure!(
@@ -50,15 +49,19 @@ impl Node {
         let mut version = uapi::Version::default();
         call(&file, &mut version)?;
         ensure!(
-            version.uapi == uapi::UAPI_VERSION && name(&version.driver_name)? == uapi::DRIVER_NAME,
-            "Unsupported Hermes-KMS UAPI {}. Expected {}.",
-            version.uapi,
-            uapi::UAPI_VERSION
+            name(&version.driver_name)? == uapi::DRIVER_NAME,
+            "DRM node is not Hermes-KMS"
         );
+        let required = uapi::required_caps(version.uapi).with_context(|| {
+            format!(
+                "Unsupported Hermes-KMS UAPI {}. Expected 13 or 15.",
+                version.uapi
+            )
+        })?;
         let mut caps = uapi::Caps::default();
         call(&file, &mut caps)?;
         ensure!(
-            caps.flags & uapi::REQUIRED_CAPS == uapi::REQUIRED_CAPS,
+            caps.flags & required == required,
             "Hermes-KMS is missing required capture/cursor/synchronization capabilities"
         );
         ensure!(
@@ -117,6 +120,11 @@ impl Node {
             width: preferred.width,
             height: preferred.height,
             refresh_hz: preferred.refresh_hz,
+            flags: if self.caps.flags & uapi::CAP_SDR_ONLY_OUTPUT != 0 {
+                uapi::SET_OUTPUT_SDR_ONLY
+            } else {
+                0
+            },
             ..Default::default()
         };
         call(&self.file, &mut enable)?;
