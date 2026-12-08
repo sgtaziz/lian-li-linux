@@ -294,7 +294,7 @@ fn hermes_access_at(sysfs: &Path, nodes: &Path, uid: u32) -> Option<Installation
         }
         let path = nodes.join(name.as_ref());
         match std::fs::read_to_string(entry.path().join("device/hermes_kms_access_uid")) {
-            Ok(owner) if !owner.trim().is_empty() => continue,
+            Ok(owner) if !owner.trim().is_empty() && owner.trim() != uid.to_string() => continue,
             Ok(_) => {}
             Err(error) => {
                 unknown.push(format!(
@@ -556,6 +556,9 @@ mod tests {
         assert!(replaced.evidence.contains("Not a DRM device node"));
         std::fs::write(&owner, "2000\n").unwrap();
         assert!(hermes_access_at(&sysfs, &nodes, 1000).is_none());
+        std::fs::write(&owner, "1000\n").unwrap();
+        let assigned = hermes_access_at(&sysfs, &nodes, 1000).unwrap();
+        assert!(assigned.evidence.contains("renderD130"));
     }
 
     #[test]

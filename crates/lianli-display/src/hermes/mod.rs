@@ -253,6 +253,14 @@ struct DrmVersion {
     description: *mut u8,
 }
 
+pub fn is_hermes_node(path: &Path) -> bool {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(path)
+        .is_ok_and(|file| verify_driver(&file).is_ok())
+}
+
 fn verify_driver(file: &File) -> Result<()> {
     let mut name = [0u8; 32];
     let mut version = DrmVersion {

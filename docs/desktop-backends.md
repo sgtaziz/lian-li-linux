@@ -263,8 +263,8 @@ capture HDR frames without that option, so it is rejected.
 Installation Health checks effective read permission on visible Hermes host
 render nodes using the desktop process credentials, including ACL masks. This is
 a metadata-only check and does not open a capture session. Private-session nodes
-are excluded. A Distrobox check reflects the nodes and credentials visible inside
-that box.
+and nodes assigned to another user are excluded. A Distrobox check reflects the
+nodes and credentials visible inside that box.
 
 For denied host access, follow [Hermes permissions](troubleshooting.md#hermes-permissions).
 The supplied `60-lianli.rules` includes a targeted ACL-mask workaround. It matches
@@ -287,6 +287,7 @@ The application will not stretch the mode or rewrite module settings. The host
 compositor must receive hotplug events and scan out the requested mode; startup
 verifies actual geometry and a captured frame before selecting Hermes.
 
+Readback uses a physical GPU render node; Hermes nodes are never probed as GPUs.
 The readback path needs `libEGL.so.1`, `libgbm.so.1`, a working GPU driver with
 OpenGL ES 3, DMA-BUF import/modifier support and surfaceless contexts. It requires
 external-image sampling support when a GPU advertises external-only modifiers.

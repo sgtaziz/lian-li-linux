@@ -1,5 +1,5 @@
 use super::acquire::{AcquiredCursor, AcquiredFrame};
-use super::{Node, OwnedOutput};
+use super::{is_hermes_node, Node, OwnedOutput};
 use crate::frame::{Frame, FrameDamage, Mode, PixelFormat};
 use crate::gpu::{Converter, CursorLayer, GpuFrame, Layer};
 use crate::{Capture, Event, OutputRequest};
@@ -83,7 +83,7 @@ impl HermesCapture {
         let mut selected = None;
         let mut base_pixels = Vec::new();
         let gpu_deadline = Instant::now() + Duration::from_secs(4);
-        for path in paths.iter().take(8) {
+        for path in paths.iter().filter(|path| !is_hermes_node(path)).take(8) {
             ensure!(
                 !cancel.load(Ordering::Relaxed),
                 "GPU capture setup cancelled"
