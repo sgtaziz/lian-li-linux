@@ -48,6 +48,30 @@ fn select_codec(
     (DisplayCodec::Jpeg, limit)
 }
 
+fn output_request(
+    caps: &turzx::VendorCaps,
+    edid: Vec<u8>,
+    max_frame_bytes: Option<u32>,
+) -> Result<OutputRequest> {
+    let convert = |mode: TurzxMode| DisplayMode {
+        width: u32::from(mode.width),
+        height: u32::from(mode.height),
+        refresh_hz: u32::from(mode.refresh_hz),
+    };
+    let modes: Vec<DisplayMode> = caps.modes.iter().copied().map(convert).collect();
+    // Some firmware reports a 2047 limit below its own advertised modes.
+    let max_width = modes.iter().map(|mode| mode.width).max().unwrap_or(0);
+    let max_height = modes.iter().map(|mode| mode.height).max().unwrap_or(0);
+    Ok(OutputRequest {
+        edid,
+        preferred: convert(turzx::pick_mode(caps).context("Device advertises no modes")?),
+        modes,
+        max_width: max_width.max(u32::from(caps.max_w)),
+        max_height: max_height.max(u32::from(caps.max_h)),
+        max_frame_bytes,
+    })
+}
+
 pub(super) fn spawn_worker(
     target: TurzxDeviceMatch,
     h264_allowed: bool,
@@ -110,19 +134,7 @@ fn run_worker(
         mjpeg: caps.supports_mjpeg,
     });
     let (codec, max_frame_bytes) = select_codec(pid, caps, h264_allowed);
-    let convert = |mode: TurzxMode| DisplayMode {
-        width: u32::from(mode.width),
-        height: u32::from(mode.height),
-        refresh_hz: u32::from(mode.refresh_hz),
-    };
-    let output = OutputRequest {
-        edid: display.edid().to_vec(),
-        preferred: convert(turzx::pick_mode(caps).context("Device advertises no modes")?),
-        modes: caps.modes.iter().copied().map(convert).collect(),
-        max_width: u32::from(caps.max_w),
-        max_height: u32::from(caps.max_h),
-        max_frame_bytes,
-    };
+    let output = output_request(caps, display.edid().to_vec(), max_frame_bytes)?;
     if !h264_allowed && codec == DisplayCodec::H264 {
         info!("TURZX {pid:04x} keeps H.264 because it does not advertise MJPEG");
     }
@@ -413,6 +425,30 @@ fn request_frame(
 mod tests {
     use super::*;
     use lianli_display::channel::PacketChannel;
+
+    #[test]
+    fn advertised_modes_beyond_the_reported_max_size_validate() {
+        let caps = turzx::VendorCaps {
+            max_w: 2047,
+            max_h: 2047,
+            modes: vec![
+                TurzxMode {
+                    width: 1048,
+                    height: 2288,
+                    refresh_hz: 60,
+                },
+                TurzxMode {
+                    width: 1048,
+                    height: 2288,
+                    refresh_hz: 30,
+                },
+            ],
+            ..Default::default()
+        };
+        let output = output_request(&caps, vec![0; 128], None).unwrap();
+        output.validate().unwrap();
+        assert_eq!((output.max_width, output.max_height), (2047, 2288));
+    }
 
     #[test]
     fn capture_overlap_keeps_one_request_in_flight_and_obeys_pacing() {
