@@ -10,6 +10,7 @@ Regenerate rather than editing by hand.
 
 ### Fixes
 - **tl-lcd**: Accept TURZX modes beyond the reported max size (fixes [#317](https://github.com/sgtaziz/lian-li-linux/issues/317))
+- **evdi**: Finish Hermes read-only render access  (`62ce714`)
 
 ## v1.3.4 — 2026-12-07
 
