@@ -252,6 +252,7 @@ mod tests {
                 pid: unsafe { libc::getpid() },
                 device: metadata.dev(),
                 inode: metadata.ino(),
+                version: (0, 57),
             };
             let name = "LianLi-0123456789abcdef01234567";
             let mut abandoned = Journal::create(&control, name).unwrap();
@@ -305,6 +306,7 @@ mod tests {
             pid: 2,
             device: 3,
             inode: 4,
+            version: (0, 57),
         };
         let name = "LianLi-0123456789abcdef01234567";
         let mut owner = Journal::create(&control, name).unwrap();

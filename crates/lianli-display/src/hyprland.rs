@@ -33,6 +33,7 @@ pub struct Control {
     pid: i32,
     device: u64,
     inode: u64,
+    version: (u32, u32),
 }
 
 impl Control {
@@ -90,20 +91,25 @@ impl Control {
             peer.uid == unsafe { libc::geteuid() },
             "Hyprland belongs to another user"
         );
-        let control = Self {
-            path,
-            uid: peer.uid,
-            pid: peer.pid,
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        };
         // Hyprland handles requests serially; an idle credential probe blocks later requests.
         let reply =
             exchange(&mut stream, b"j/version", deadline).context("Querying Hyprland version")?;
         let version: serde_json::Value =
             serde_json::from_slice(&reply).context("Invalid Hyprland version response")?;
-        validate_version(&version)?;
-        Ok(control)
+        Ok(Self {
+            path,
+            uid: peer.uid,
+            pid: peer.pid,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            version: validate_version(&version)?,
+        })
+    }
+
+    /// Hyprland 0.57 and newer capture outputs in their logical orientation;
+    /// earlier releases capture the framebuffer, already rotated for the panel.
+    pub(crate) fn captures_logical_frames(&self) -> bool {
+        self.version >= (0, 57)
     }
 
     pub fn monitors(&self) -> Result<Vec<Monitor>> {
@@ -223,21 +229,19 @@ fn control_path(runtime: &Path, signature: &str) -> Result<PathBuf> {
     Ok(runtime.join("hypr").join(signature).join(".socket.sock"))
 }
 
-fn validate_version(version: &serde_json::Value) -> Result<()> {
-    let supported = ["version", "tag"].iter().any(|key| {
-        let Some(version) = version.get(key).and_then(serde_json::Value::as_str) else {
-            return false;
-        };
-        let mut parts = version.trim_start_matches('v').split('.');
-        let major = parts.next().and_then(|part| part.parse::<u32>().ok());
-        let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
-        matches!((major, minor), (Some(major), Some(minor)) if (major, minor) >= (0, 47))
-    });
-    ensure!(
-        supported,
-        "Native headless output requires an identifiable Hyprland 0.47 or newer"
-    );
-    Ok(())
+fn validate_version(version: &serde_json::Value) -> Result<(u32, u32)> {
+    ["version", "tag"]
+        .iter()
+        .filter_map(|key| {
+            let version = version.get(key)?.as_str()?;
+            let mut parts = version.trim_start_matches('v').split('.');
+            let major = parts.next()?.parse::<u32>().ok()?;
+            let minor = parts.next()?.parse::<u32>().ok()?;
+            Some((major, minor))
+        })
+        .max()
+        .filter(|&version| version >= (0, 47))
+        .context("Native headless output requires an identifiable Hyprland 0.47 or newer")
 }
 
 fn output_name(edid: &[u8]) -> Result<String> {
@@ -402,11 +406,15 @@ mod tests {
 
     #[test]
     fn requires_a_version_with_named_headless_output_support() {
-        for version in [
-            serde_json::json!({"version": "0.55.0-dev"}),
-            serde_json::json!({"tag": "v0.47.0"}),
+        for (version, parsed) in [
+            (serde_json::json!({"version": "0.55.0-dev"}), (0, 55)),
+            (serde_json::json!({"tag": "v0.47.0"}), (0, 47)),
+            (
+                serde_json::json!({"version": "0.57.2", "tag": "v0.57.2"}),
+                (0, 57),
+            ),
         ] {
-            assert!(validate_version(&version).is_ok());
+            assert_eq!(validate_version(&version).unwrap(), parsed, "{version}");
         }
         for version in [
             serde_json::json!({"tag": "v0.30.0"}),
