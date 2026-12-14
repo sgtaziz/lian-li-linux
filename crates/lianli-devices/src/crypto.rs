@@ -253,6 +253,21 @@ impl PacketBuilder {
         self.build_winusb(CMD_HIDE_SHOW_FRAMES, &[0u8; 32])
     }
 
+    pub(crate) fn hide_show_frames_header_winusb(
+        &mut self,
+        ranges: &[[u32; 2]],
+    ) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(ranges.len() <= 4, "Too many Curve overlay intervals");
+        // The Curve sender writes each X/Y pair in network order from byte 8.
+        let mut params = [0; 32];
+        for (slot, [start, end]) in params.as_chunks_mut::<8>().0.iter_mut().zip(ranges) {
+            anyhow::ensure!(start <= end, "Reversed Curve overlay interval");
+            slot[..4].copy_from_slice(&start.to_be_bytes());
+            slot[4..].copy_from_slice(&end.to_be_bytes());
+        }
+        Ok(self.build_winusb(CMD_HIDE_SHOW_FRAMES, &params))
+    }
+
     pub fn get_h264_block_header_winusb(&mut self) -> Vec<u8> {
         self.build_winusb(CMD_GET_H264_BLOCK, &[])
     }

@@ -225,8 +225,18 @@ mod tests {
     }
 
     #[test]
-    fn hide_show_frames_uses_only_the_verified_zero_parameters() {
+    fn curve_hide_intervals_use_big_endian_pairs_and_zero_padding() {
         let mut b = PacketBuilder::new();
+        let pairs = [[0x01020304, 0x05060708], [600, 701]];
+        let packet = header(&b.hide_show_frames_header_winusb(&pairs).unwrap());
+        assert_eq!(packet[0], crate::crypto::CMD_HIDE_SHOW_FRAMES);
+        assert_eq!(
+            &packet[8..24],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 2, 88, 0, 0, 2, 189]
+        );
+        assert!(packet[24..].iter().all(|b| *b == 0));
+        assert!(b.hide_show_frames_header_winusb(&[[8, 1]]).is_err());
+        assert!(b.hide_show_frames_header_winusb(&[[1, 2]; 5]).is_err());
         let none = header(&b.hide_show_frames_none_header_winusb());
         assert_eq!(none[0], crate::crypto::CMD_HIDE_SHOW_FRAMES);
         assert!(none[8..].iter().all(|b| *b == 0));

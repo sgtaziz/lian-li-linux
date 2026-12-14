@@ -607,6 +607,7 @@ pub(super) enum LcdThreadMsg {
         looping: bool,
         fps: f32,
         stop: Arc<AtomicBool>,
+        hide_ranges: Vec<[u32; 2]>,
     },
     StreamH264Reader(LiveH264Output, f32, Arc<AtomicBool>),
     SwitchDesktop(std::sync::mpsc::SyncSender<anyhow::Result<()>>),
@@ -845,6 +846,7 @@ impl ThreadedWinUsbSender {
                         looping,
                         fps,
                         stop,
+                        hide_ranges,
                     } => {
                         if stop.load(Ordering::Acquire) || closing_clone.load(Ordering::Acquire) {
                             continue;
@@ -853,7 +855,12 @@ impl ThreadedWinUsbSender {
                             continue;
                         };
                         device.observe_h264_transfer(observer);
-                        if let Err(e) = device.stream_h264(&path, looping, &stop, fps) {
+                        let result = if hide_ranges.is_empty() {
+                            device.stream_h264(&path, looping, &stop, fps)
+                        } else {
+                            device.stream_curve_theme(&path, looping, &stop, fps, &hide_ranges)
+                        };
+                        if let Err(e) = result {
                             worker_control.failed(
                                 &stop,
                                 StreamFailure::from_error(
@@ -956,6 +963,16 @@ impl ThreadedWinUsbSender {
         looping: bool,
         fps: f32,
     ) -> anyhow::Result<Arc<AtomicBool>> {
+        self.stream_theme(path, looping, fps, &[])
+    }
+
+    pub(super) fn stream_theme(
+        &self,
+        path: PathBuf,
+        looping: bool,
+        fps: f32,
+        hide_ranges: &[[u32; 2]],
+    ) -> anyhow::Result<Arc<AtomicBool>> {
         self.stream_control.submit(None, |stop| {
             self.tx
                 .try_send(LcdThreadMsg::StreamH264 {
@@ -963,6 +980,7 @@ impl ThreadedWinUsbSender {
                     looping,
                     fps,
                     stop,
+                    hide_ranges: hide_ranges.to_vec(),
                 })
                 .map_err(|e| anyhow::anyhow!("LCD file stream was not accepted: {e}"))
         })
@@ -3233,7 +3251,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(3);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
-            hs2_oled_curve: false,
+            hs2_oled_curve: true,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3242,29 +3260,39 @@ mod tests {
             closing: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        sender.stream_h264("old".into(), true, 20.0).unwrap();
+        sender
+            .stream_theme("old".into(), true, 20.0, &[[10, 20]])
+            .unwrap();
         sender.stream_control.cancel();
         sender.set_brightness(37).unwrap();
         sender.stream_h264("new".into(), true, 20.0).unwrap();
         let LcdThreadMsg::StreamH264 {
-            path, stop: old, ..
+            path,
+            stop: old,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected old stream")
         };
         assert_eq!(path, PathBuf::from("old"));
+        assert_eq!(hide_ranges, [[10, 20]]);
         assert!(old.load(Ordering::Acquire));
         assert!(matches!(
             rx.try_recv().unwrap(),
             LcdThreadMsg::SetBrightness(37)
         ));
         let LcdThreadMsg::StreamH264 {
-            path, stop: new, ..
+            path,
+            stop: new,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected replacement stream")
         };
         assert_eq!(path, PathBuf::from("new"));
+        assert!(hide_ranges.is_empty());
         assert!(!new.load(Ordering::Acquire));
         assert!(sender.stream_control.restart(&old).is_none());
         assert!(!new.load(Ordering::Acquire));

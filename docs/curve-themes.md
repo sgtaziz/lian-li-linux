@@ -5,8 +5,15 @@ Each 3D theme supplies the layout and graphics for those readings. The panel
 receives a video stream and separate transparent overlays. At the native
 rate the daemon streams the original file. A lower **Max FPS Limit** makes
 the daemon prepare a capped copy while preserving the animation speed.
-This takes extra time and temporary space. Frame ranges for hiding readings
-are kept in the library but remain inactive pending protocol verification.
+This takes extra time and temporary space. A theme can hide readings for up
+to four parts of the loop. The daemon converts those frame ranges to the
+prepared video's frame rate so the readings follow the same scenes.
+
+The Curve's hide command takes four pairs of big-endian 32-bit frame
+numbers, padded with zeros. The driver marks the last video chunk of each
+pass for themes with active ranges and clears the ranges when playback
+stops. The converter treats the start and end as inclusive, counting from
+zero. It never wraps a range beyond the video into an earlier scene.
 
 ## Import
 
@@ -58,3 +65,8 @@ clear and the pump and fans remain responsive. Repeat after a daemon restart
 and suspend and resume. Check the duration with a lower frame limit and
 the orientation after turning H.264 off and back on. Value formatting and
 digit sizing need confirmation on more hardware.
+
+For a theme with hidden readings, compare the overlay with a visible cue
+in the video for at least three loops at native speed and with a lower FPS
+limit. Check the first and last hidden frames, then switch to a theme with
+no ranges and confirm its readings stay visible.

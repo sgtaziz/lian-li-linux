@@ -212,6 +212,10 @@ fn validate_manifest(manifest: &Theme3dManifest) -> Result<()> {
         "Too many hidden frame ranges"
     );
     ensure!(
+        manifest.hide_ranges.iter().all(|[start, end]| start <= end),
+        "Invalid hidden frame range"
+    );
+    ensure!(
         manifest.labels.len() <= 64 && manifest.units.len() <= 64,
         "Too many theme sprites"
     );
@@ -356,6 +360,18 @@ mod tests {
             &MANIFEST.replace("\"version\":1", "\"version\":2"),
         );
         assert!(load_manifest(&bad.path().join("theme.json")).is_err());
+    }
+
+    #[test]
+    fn manifest_checks_hidden_frame_ranges() {
+        for (ranges, valid) in [
+            ("[0,0],[2,2],[3,4],[5,6]", true),
+            ("[1,2],[3,4],[5,6],[7,8],[9,10]", false),
+            ("[2,1]", false),
+        ] {
+            let dir = tempdir_with("theme.json", &MANIFEST.replace("[150,308]", ranges));
+            assert_eq!(load_manifest(&dir.path().join("theme.json")).is_ok(), valid);
+        }
     }
 
     #[test]
