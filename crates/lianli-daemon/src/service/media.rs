@@ -3,6 +3,7 @@ use super::runtime::{ActiveTarget, LcdBackend, ThreadedWinUsbSender};
 use super::{DaemonEvent, ServiceManager};
 use lianli_devices::detect::{create_hid_lcd_device, enumerate_devices, open_hid_lcd_device};
 use lianli_devices::slv3_lcd::Slv3LcdDevice;
+use lianli_media::{MediaAsset, MediaAssetKind};
 use lianli_shared::config::{config_identity, ConfigKey, LcdConfig};
 use lianli_shared::device_id::DeviceFamily;
 use lianli_shared::ipc::{MediaPreparationState, MediaPreparationStatus};
@@ -18,6 +19,23 @@ use std::time::Instant;
 use tracing::{debug, info, warn};
 
 const SERIAL_REWRITE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn theme_video_only(config: &LcdConfig, asset: &MediaAsset) -> bool {
+    config.theme3d_settings().is_some() && !matches!(asset.kind, MediaAssetKind::Theme3d { .. })
+}
+
+fn reuse_cached(config: &LcdConfig, asset: &MediaAsset, retry: bool) -> bool {
+    !retry || !theme_video_only(config, asset)
+}
+
+// The requested 3D preparation failed, even though its ordinary video can run.
+// Keep Retry available without losing the working playback or saved settings.
+fn theme_fallback_notice(config: &LcdConfig, asset: &MediaAsset) -> Option<UiText> {
+    theme_video_only(config, asset).then(|| UiText::new(
+        UiMessage::new("status.media.themeVideoOnly"),
+        "The 3D theme is missing from this service’s library. Using the video without overlays. Import the theme for this service, then retry.",
+    ))
+}
 
 fn asset_cache_key(
     device: &LcdConfig,
@@ -52,7 +70,10 @@ impl ServiceManager {
         let Some(cfg) = &self.config else {
             return;
         };
-        let templates = self.ipc.state.lock().user_templates.clone();
+        let (templates, retry) = {
+            let state = self.ipc.state.lock();
+            (state.user_templates.clone(), state.media_retry_pending)
+        };
         let targets: HashMap<_, _> = self
             .media_targets
             .iter()
@@ -114,15 +135,16 @@ impl ServiceManager {
             .filter_map(|(index, device)| {
                 let target = targets.get(&index)?.clone();
                 let key = self.media_requested_keys[index].clone();
-                if self
+                let cached = self
                     .media_assets
                     .get(&index)
-                    .is_some_and(|asset| asset.config_key == key)
-                {
+                    .filter(|asset| asset.config_key == key);
+                if cached.is_some_and(|asset| reuse_cached(device, asset, retry)) {
                     return None;
                 }
                 Some(MediaJob {
                     index,
+                    cached_fallback: cached.cloned(),
                     config: device.clone(),
                     key,
                     target,
@@ -138,6 +160,7 @@ impl ServiceManager {
             templates,
             default_fps: cfg.default_fps,
             hardware_video: cfg.hardware_video,
+            theme3d_library: lianli_shared::theme3d::library_folder(&self.config_path),
         });
         self.ipc.state.lock().telemetry.media_preparation = cfg
             .lcds
@@ -149,8 +172,16 @@ impl ServiceManager {
                         .iter()
                         .any(|id| lcd_id_matches(serial, id))
                 });
-                let (error, error_ui) =
-                    UiText::split(recovery.then(super::startup_image::recovery_text));
+                let issue = if recovery {
+                    Some(super::startup_image::recovery_text())
+                } else if preparing.contains(&index) {
+                    None
+                } else {
+                    self.media_assets
+                        .get(&index)
+                        .and_then(|asset| theme_fallback_notice(cfg, asset))
+                };
+                let (error, error_ui) = UiText::split(issue);
                 (
                     index,
                     MediaPreparationStatus {
@@ -160,7 +191,7 @@ impl ServiceManager {
                         last_playback_error_ui: None,
                         generation,
                         device_id: cfg.device_id(),
-                        state: if recovery {
+                        state: if error.is_some() {
                             MediaPreparationState::Failed
                         } else if !targets.contains_key(&index) {
                             MediaPreparationState::WaitingForDevice
@@ -236,20 +267,21 @@ impl ServiceManager {
             if !current {
                 continue;
             }
-            let (new_state, error) = match result.result {
+            let issue = match result.result {
                 Ok(asset) => {
+                    let issue = theme_fallback_notice(&result.config, &asset);
                     self.media_assets.insert(result.index, asset);
                     self.media_settings.insert(result.index, result.config);
                     self.media_asset_targets.insert(result.index, result.target);
                     self.media_asset_h264.insert(result.index, result.h264);
-                    (MediaPreparationState::Ready, None)
+                    issue
                 }
                 Err(error) => {
                     warn!(
                         "LCD[{}] media preparation failed: {error}",
                         result.config.device_id()
                     );
-                    (MediaPreparationState::Failed, Some(error))
+                    Some(UiText::from(error))
                 }
             };
             if let Some(status) = self
@@ -260,9 +292,12 @@ impl ServiceManager {
                 .media_preparation
                 .get_mut(&result.index)
             {
-                status.state = new_state;
-                status.error = error;
-                status.error_ui = None;
+                status.state = if issue.is_some() {
+                    MediaPreparationState::Failed
+                } else {
+                    MediaPreparationState::Ready
+                };
+                (status.error, status.error_ui) = UiText::split(issue);
             }
         }
     }
@@ -454,7 +489,10 @@ impl ServiceManager {
 
                 let cfg_key = asset.config_key.clone();
                 if let Some(mut existing) = self.take_target(cfg_idx) {
-                    if existing.matches(&candidate.device_id, &cfg_key) {
+                    if existing.matches(&candidate.device_id, &cfg_key)
+                        && theme_video_only(applied_cfg, &existing.asset)
+                            == theme_video_only(applied_cfg, &asset)
+                    {
                         // Media is unchanged, but the custom_h264 toggle may have
                         // flipped — rebuild the frame source so the H.264 pipeline
                         // engages/disengages without a daemon restart.
@@ -844,7 +882,6 @@ fn is_wired_aio_lcd(family: DeviceFamily) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lianli_media::{MediaAsset, MediaAssetKind};
     use lianli_shared::device_id::KNOWN_DEVICES;
 
     fn config(serial: &str, rgb: [u8; 3]) -> LcdConfig {
@@ -869,6 +906,44 @@ mod tests {
             device_id: "hid:panel-a".into(),
             screen: ScreenInfo::AIO_LCD_480,
         }
+    }
+
+    #[test]
+    fn only_a_theme_fallback_needs_repreparation_on_retry() {
+        let mut cfg: LcdConfig = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": "managed.mp4", "theme3d": {"theme": "sample"}
+        }))
+        .unwrap();
+        let mut fallback = asset("same-key");
+        Arc::get_mut(&mut fallback).unwrap().kind = MediaAssetKind::Video {
+            frames: lianli_media::Retained::frames(vec![vec![1]]).unwrap(),
+            frame_durations: Arc::new(vec![std::time::Duration::from_millis(40)]),
+        };
+        assert!(reuse_cached(&cfg, &fallback, false));
+        assert!(!reuse_cached(&cfg, &fallback, true));
+        assert!(theme_fallback_notice(&cfg, &fallback).is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("theme.json");
+        std::fs::write(
+            &json,
+            r#"{"version":1,"id":"sample","name":"Sample","fps":25,
+            "video":"video.h264","video_mp4":"video.mp4","preview":"preview.jpg",
+            "labels":[],"units":[],"slots":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("video.h264"), [0, 0, 0, 1]).unwrap();
+        let mut restored = asset("same-key");
+        Arc::get_mut(&mut restored).unwrap().kind = MediaAssetKind::Theme3d {
+            asset: Arc::new(
+                lianli_media::Theme3dAsset::load(&json, cfg.theme3d_settings(), &[]).unwrap(),
+            ),
+        };
+        assert!(reuse_cached(&cfg, &restored, true));
+        assert!(theme_fallback_notice(&cfg, &restored).is_none());
+        cfg.theme3d = None;
+        assert!(reuse_cached(&cfg, &fallback, true));
+        assert!(theme_fallback_notice(&cfg, &fallback).is_none());
     }
 
     #[test]

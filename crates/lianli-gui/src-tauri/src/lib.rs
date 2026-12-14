@@ -12,6 +12,7 @@ mod media_preview;
 mod service_operations;
 mod session_worker;
 mod startup_image_input;
+mod theme_import;
 mod tray;
 
 use command_error::CommandError;
@@ -422,6 +423,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
             startup_image_input::pick_startup_image,
+            theme_import::import_curve_themes,
             ipc_request,
             poll_daemon,
             connection_info,

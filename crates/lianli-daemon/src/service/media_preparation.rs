@@ -1,8 +1,12 @@
 use super::DaemonEvent;
-use lianli_media::{prepare_media_asset, MediaAsset, MediaAssetKind, PreparationControl};
+use lianli_media::{
+    prepare_media_asset, prepare_theme3d_asset, MediaAsset, MediaAssetKind, PreparationControl,
+};
 use lianli_shared::config::{ConfigKey, LcdConfig};
+use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::LcdTemplate;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -17,6 +21,7 @@ pub(super) struct MediaTarget {
 
 pub(super) struct MediaJob {
     pub index: usize,
+    pub cached_fallback: Option<Arc<MediaAsset>>,
     pub config: LcdConfig,
     pub key: ConfigKey,
     pub target: MediaTarget,
@@ -29,6 +34,7 @@ pub(super) struct PreparationRequest {
     pub templates: Vec<LcdTemplate>,
     pub default_fps: f32,
     pub hardware_video: bool,
+    pub theme3d_library: PathBuf,
     pub catalog_runtime: Arc<crate::catalog_references::RuntimeReferences>,
 }
 
@@ -169,12 +175,11 @@ fn prepare(
     }) else {
         return;
     };
-    let sensors = if request.jobs.iter().any(|job| {
-        matches!(
-            job.config.media_type,
-            lianli_shared::media::MediaType::Sensor | lianli_shared::media::MediaType::Custom
-        )
-    }) {
+    let sensors = if request
+        .jobs
+        .iter()
+        .any(|job| media_needs_sensors(&job.config))
+    {
         lianli_shared::sensors::enumerate_sensors()
     } else {
         Vec::new()
@@ -194,35 +199,51 @@ fn prepare(
                     lianli_shared::media_dependencies::stored_lcd_dependencies(&job.config)
                 });
         usage.record(&dependencies);
-        let result = prepare_media_asset(
-            &job.config,
-            request.default_fps,
-            &screen,
-            screen.h264,
-            &sensors,
-            &request.templates,
-            &control,
-        )
-        .and_then(|kind| {
-            control.check()?;
-            let stream_fps = match &kind {
-                MediaAssetKind::Custom { asset } => asset.render_fps(),
-                _ => job
-                    .config
-                    .fps
-                    .unwrap_or(request.default_fps)
-                    .min(request.default_fps)
-                    .min(screen.max_fps as f32)
-                    .max(1.0),
-            };
-            Ok(Arc::new(MediaAsset {
-                kind,
-                config_key: job.key,
-                stream_fps,
-                hardware_video: request.hardware_video,
-            }))
-        })
-        .map_err(|error| error.to_string().chars().take(2048).collect());
+        let fallback = video_without_library(&job.config, &request.theme3d_library);
+        let config = fallback.as_ref().unwrap_or(&job.config);
+        let prepared = if let Some(asset) = job.cached_fallback.filter(|_| fallback.is_some()) {
+            // Retrying an absent library should not re-encode the same managed video.
+            Ok(asset.kind.clone())
+        } else if config.theme3d_settings().is_some() {
+            prepare_theme3d_asset(
+                config,
+                &request.theme3d_library,
+                &screen,
+                &sensors,
+                &control,
+            )
+        } else {
+            prepare_media_asset(
+                config,
+                request.default_fps,
+                &screen,
+                screen.h264,
+                &sensors,
+                &request.templates,
+                &control,
+            )
+        };
+        let result = prepared
+            .and_then(|kind| {
+                control.check()?;
+                let stream_fps = match &kind {
+                    MediaAssetKind::Custom { asset } => asset.render_fps(),
+                    _ => job
+                        .config
+                        .fps
+                        .unwrap_or(request.default_fps)
+                        .min(request.default_fps)
+                        .min(screen.max_fps as f32)
+                        .max(1.0),
+                };
+                Ok(Arc::new(MediaAsset {
+                    kind,
+                    config_key: job.key,
+                    stream_fps,
+                    hardware_video: request.hardware_video,
+                }))
+            })
+            .map_err(|error| error.to_string().chars().take(2048).collect());
         usage.record(&dependencies);
         if !deliver(
             sender,
@@ -242,6 +263,28 @@ fn prepare(
             return;
         }
     }
+}
+
+// Managed storage transfers the ordinary MP4. Keep the saved settings intact
+// so a later library import can restore the overlay.
+fn video_without_library(config: &LcdConfig, library: &std::path::Path) -> Option<LcdConfig> {
+    let settings = config.theme3d_settings()?;
+    let name = std::path::Path::new(&settings.theme);
+    if name.file_name()? != name.as_os_str() || config.path.is_none() {
+        return None;
+    }
+    let err = library.join(name).symlink_metadata().err()?;
+    if err.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    let mut video = config.clone();
+    video.theme3d = None;
+    Some(video)
+}
+
+fn media_needs_sensors(config: &LcdConfig) -> bool {
+    matches!(config.media_type, MediaType::Sensor | MediaType::Custom)
+        || config.theme3d_settings().is_some()
 }
 
 fn deliver(
@@ -282,7 +325,50 @@ mod tests {
             templates: Vec::new(),
             default_fps: 30.0,
             hardware_video: false,
+            theme3d_library: PathBuf::from("/nonexistent/3d-themes"),
         }
+    }
+
+    #[test]
+    fn a_transferred_video_plays_alone_only_when_the_library_entry_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config: LcdConfig = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": "managed.mp4", "theme3d": {"theme": "sample"}
+        }))
+        .unwrap();
+        let fallback = video_without_library(&config, dir.path()).unwrap();
+        assert_eq!(fallback.path, config.path);
+        assert!(fallback.theme3d_settings().is_none());
+        assert_eq!(config.theme3d_settings().unwrap().theme, "sample");
+        std::fs::create_dir(dir.path().join("sample")).unwrap();
+        assert!(video_without_library(&config, dir.path()).is_none());
+        config.theme3d.as_mut().unwrap().theme = "../outside".into();
+        assert!(video_without_library(&config, dir.path()).is_none());
+    }
+
+    #[test]
+    fn media_that_reads_sensors_gets_the_enumerated_list() {
+        let config = |media_type: MediaType, theme3d: bool| {
+            let mut config: LcdConfig =
+                serde_json::from_value(serde_json::json!({"index": 0, "type": "video"})).unwrap();
+            config.media_type = media_type;
+            config.theme3d = theme3d.then(Default::default);
+            config
+        };
+        for media_type in [MediaType::Sensor, MediaType::Custom] {
+            assert!(
+                media_needs_sensors(&config(media_type, false)),
+                "{media_type:?}"
+            );
+        }
+        assert!(media_needs_sensors(&config(MediaType::Video, true)));
+        for media_type in [MediaType::Image, MediaType::Video, MediaType::Color] {
+            assert!(
+                !media_needs_sensors(&config(media_type, false)),
+                "{media_type:?}"
+            );
+        }
+        assert!(!media_needs_sensors(&config(MediaType::Image, true)));
     }
 
     #[test]

@@ -1,10 +1,14 @@
+use super::overlay::{send_overlay_packets, OverlaySlot};
 use super::playback::{LcdRediscoveryRequired, LcdTransferInterrupted, PlaybackState};
 use super::ring::{RingDelivery, RingKey};
-use crate::crypto::{PacketBuilder, CMD_GET_H2_PARAMS, CMD_PUSH_RGB_DATA, CMD_SYNC_PUMP_FAN};
+use crate::crypto::{
+    PacketBuilder, CMD_FRAME_RATE, CMD_GET_H2_PARAMS, CMD_PUSH_PNG, CMD_PUSH_RGB_DATA,
+    CMD_SYNC_PUMP_FAN,
+};
 use anyhow::{bail, Context, Result};
 use lianli_shared::screen::ScreenInfo;
-use lianli_transport::usb::{RusbBulk, EP_IN, EP_OUT};
-use lianli_transport::UsbContext;
+use lianli_transport::usb::{IncompleteWrite, RusbBulk, EP_IN, EP_OUT};
+use lianli_transport::{TransportError, UsbContext};
 use parking_lot::{Mutex, MutexGuard};
 use rusb::Device;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -107,6 +111,71 @@ fn queue_control(queue: &mut Vec<PendingCmd>, mut command: PendingCmd) {
     queue.push(command);
 }
 
+/// The `RusbBulk` operations the link and the stream use, so tests can put a
+/// scripted panel in place of the device.
+pub trait LcdBulk: Sized {
+    fn open_device(device: Device<UsbContext>) -> Result<Self, TransportError>;
+    fn detach_and_configure_with_cancel(
+        &mut self,
+        name: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), TransportError>;
+    fn release(&self);
+    fn clear_halt(&self, endpoint: u8) -> Result<(), TransportError>;
+    fn clear_halts(&self) -> Result<(), TransportError>;
+    fn write(&self, data: &[u8], timeout: Duration) -> Result<usize, TransportError>;
+    fn write_full(&self, data: &[u8], timeout: Duration) -> Result<(), TransportError>;
+    fn write_full_counted(&self, data: &[u8], timeout: Duration) -> Result<(), IncompleteWrite>;
+    fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError>;
+    fn read_flush(&self);
+}
+
+impl LcdBulk for RusbBulk {
+    fn open_device(device: Device<UsbContext>) -> Result<Self, TransportError> {
+        RusbBulk::open_device(device)
+    }
+
+    fn detach_and_configure_with_cancel(
+        &mut self,
+        name: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), TransportError> {
+        RusbBulk::detach_and_configure_with_cancel(self, name, cancelled)
+    }
+
+    fn release(&self) {
+        RusbBulk::release(self)
+    }
+
+    fn clear_halt(&self, endpoint: u8) -> Result<(), TransportError> {
+        RusbBulk::clear_halt(self, endpoint)
+    }
+
+    fn clear_halts(&self) -> Result<(), TransportError> {
+        RusbBulk::clear_halts(self)
+    }
+
+    fn write(&self, data: &[u8], timeout: Duration) -> Result<usize, TransportError> {
+        RusbBulk::write(self, data, timeout)
+    }
+
+    fn write_full(&self, data: &[u8], timeout: Duration) -> Result<(), TransportError> {
+        RusbBulk::write_full(self, data, timeout)
+    }
+
+    fn write_full_counted(&self, data: &[u8], timeout: Duration) -> Result<(), IncompleteWrite> {
+        RusbBulk::write_full_counted(self, data, timeout)
+    }
+
+    fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError> {
+        RusbBulk::read(self, buf, timeout)
+    }
+
+    fn read_flush(&self) {
+        RusbBulk::read_flush(self)
+    }
+}
+
 /// USB bulk handle shared by the LCD stream and the HydroShift II control
 /// channel (pump/fan/ring RGB), plus the coordination that keeps control
 /// commands off the wire while the panel's ingest buffer is full.
@@ -117,8 +186,8 @@ fn queue_control(queue: &mut Vec<PendingCmd>, mut command: PendingCmd) {
 /// So while `streaming` is set, control writers queue their packet here and the
 /// stream thread — the only writer — flushes the queue once the panel reports
 /// headroom.
-pub struct LcdLink {
-    bulk: Mutex<RusbBulk>,
+pub struct LcdLink<B = RusbBulk> {
+    bulk: Mutex<B>,
     /// The rusb device the handle was opened from, so any core on this
     /// transport can close and reopen it (vendor ReInitDev).
     raw_device: Option<Device<UsbContext>>,
@@ -135,10 +204,12 @@ pub struct LcdLink {
     pending: Mutex<Vec<PendingCmd>>,
     telemetry_requested: Mutex<Option<Instant>>,
     stream_telemetry: Mutex<Option<crate::winusb::h2_aio::H2Params>>,
+    overlay: OverlaySlot,
+    hide_frames: Mutex<[u8; 32]>,
 }
 
-impl LcdLink {
-    pub fn new(bulk: RusbBulk, raw_device: Option<Device<UsbContext>>) -> Self {
+impl<B: LcdBulk> LcdLink<B> {
+    pub fn new(bulk: B, raw_device: Option<Device<UsbContext>>) -> Self {
         Self {
             bulk: Mutex::new(bulk),
             raw_device,
@@ -152,6 +223,8 @@ impl LcdLink {
             pending: Mutex::new(Vec::new()),
             telemetry_requested: Mutex::new(None),
             stream_telemetry: Mutex::new(None),
+            overlay: OverlaySlot::default(),
+            hide_frames: Mutex::new([0; 32]),
         }
     }
 
@@ -169,7 +242,7 @@ impl LcdLink {
         self.stream_telemetry.lock().clone()
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, RusbBulk> {
+    pub fn lock(&self) -> MutexGuard<'_, B> {
         self.bulk.lock()
     }
 
@@ -319,7 +392,7 @@ impl LcdLink {
     /// locks the header until a power cycle.
     fn reopen_locked_until(
         &self,
-        bulk: &mut RusbBulk,
+        bulk: &mut B,
         name: &str,
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
@@ -332,7 +405,7 @@ impl LcdLink {
         // Release the old claims before opening a replacement, avoiding EBUSY.
         bulk.release();
         std::thread::sleep(remaining_timeout(deadline, REOPEN_DELAY)?);
-        let mut t = RusbBulk::open_device(raw.clone()).context("reopening device")?;
+        let mut t = B::open_device(raw.clone()).context("reopening device")?;
         t.detach_and_configure_with_cancel(name, || Instant::now() >= deadline || cancelled())
             .context("configuring reopened device")?;
         if let Err(error) = t.clear_halts() {
@@ -526,6 +599,29 @@ impl LcdLink {
             .map(|c| c.queued_at.elapsed())
             .max()
     }
+
+    /// Latest wins: an overlay the stream thread has not sent yet is replaced.
+    pub fn queue_overlay(&self, packets: Vec<Vec<u8>>) {
+        self.overlay.put(packets);
+    }
+
+    /// HideShowFrames parameters, sent at the next HS2 init rather than
+    /// immediately. All zero means no hidden frames.
+    pub fn set_hide_frames(&self, params: [u8; 32]) {
+        *self.hide_frames.lock() = params;
+    }
+
+    pub(crate) fn hide_frames(&self) -> [u8; 32] {
+        *self.hide_frames.lock()
+    }
+
+    pub(crate) fn take_due_overlay(&self, now: Instant) -> Option<Vec<Vec<u8>>> {
+        self.overlay.take_due(now)
+    }
+
+    pub(crate) fn clear_overlay(&self) {
+        self.overlay.clear();
+    }
 }
 
 const DEFAULT_H264_CHUNK_SIZE: usize = 202_752;
@@ -614,6 +710,7 @@ const PANEL_POLL_READ: Duration = Duration::from_millis(500);
 const HOLD_MIN_INTERVAL: Duration = Duration::from_secs(3);
 /// Chunk writes slower than this are logged: the panel NAKed bulk OUT.
 const SLOW_CHUNK_WRITE: Duration = Duration::from_millis(100);
+const OVERLAY_REPLY_WAIT: Duration = Duration::from_millis(200);
 /// A panel that stalls again this soon after a resend escalates to the
 /// daemon's bounded recreation instead of looping on reopen and resend.
 const CHUNK_RESEND_COOLDOWN: Duration = Duration::from_secs(60);
@@ -663,17 +760,24 @@ fn logged_response(
     }
 }
 
-/// The H2 control channel shares this pipe, and its late replies carry no buffer level.
+/// Late replies to H2 control commands, which share this pipe, and to HS2
+/// overlay packets carry no buffer level.
 fn buffer_level(response: &[u8]) -> Option<u8> {
     match response.first()? {
-        &CMD_GET_H2_PARAMS | &CMD_SYNC_PUMP_FAN | &CMD_PUSH_RGB_DATA => None,
+        &CMD_GET_H2_PARAMS | &CMD_SYNC_PUMP_FAN | &CMD_PUSH_RGB_DATA | &CMD_PUSH_PNG
+        | &CMD_FRAME_RATE => None,
         _ => response.get(8).copied(),
     }
 }
 
-pub(crate) struct WinUsbLcdCore {
+/// A late ack to an HS2 overlay packet, not a QueryBlock reply.
+fn is_overlay_ack(reply: &[u8]) -> bool {
+    matches!(reply.first(), Some(&CMD_PUSH_PNG | &CMD_FRAME_RATE))
+}
+
+pub(crate) struct WinUsbLcdCore<B = RusbBulk> {
     pub(crate) h264_transferred: Option<Arc<AtomicBool>>,
-    transport: SharedTransport,
+    transport: Arc<LcdLink<B>>,
     builder: PacketBuilder,
     screen: ScreenInfo,
     write_timeout: Duration,
@@ -693,6 +797,7 @@ pub(crate) struct WinUsbLcdCore {
     last_telemetry_query: Option<Instant>,
     telemetry_retry_at: Option<Instant>,
     last_control_send: Option<Instant>,
+    overlay_failing: bool,
 }
 
 /// Read the serial the kernel cached at enumeration, matching on bus/device
@@ -783,11 +888,14 @@ impl WinUsbLcdCore {
             last_telemetry_query: None,
             telemetry_retry_at: None,
             last_control_send: None,
+            overlay_failing: false,
         })
     }
+}
 
+impl<B: LcdBulk> WinUsbLcdCore<B> {
     pub(crate) fn from_shared(
-        transport: SharedTransport,
+        transport: Arc<LcdLink<B>>,
         screen: ScreenInfo,
         name: String,
         write_timeout: Duration,
@@ -814,6 +922,7 @@ impl WinUsbLcdCore {
             last_telemetry_query: None,
             telemetry_retry_at: None,
             last_control_send: None,
+            overlay_failing: false,
         }
     }
 
@@ -832,7 +941,7 @@ impl WinUsbLcdCore {
         &mut self.builder
     }
 
-    pub(crate) fn shared_transport(&self) -> SharedTransport {
+    pub(crate) fn shared_transport(&self) -> Arc<LcdLink<B>> {
         Arc::clone(&self.transport)
     }
 
@@ -1229,7 +1338,7 @@ impl WinUsbLcdCore {
         self.note_write_success();
         if let Some(level) = resp.as_deref().and_then(buffer_level) {
             if level > 3 {
-                self.wait_buffer(2, None);
+                self.wait_buffer(2, None)?;
             }
         }
         Ok(())
@@ -1286,13 +1395,28 @@ impl WinUsbLcdCore {
         Ok(())
     }
 
+    /// A late PushPng or FrameRate ack can queue ahead of the QueryBlock
+    /// reply, so up to three replies are read and overlay acks are skipped.
     fn query_buffer_level(&mut self) -> Option<u8> {
         let header = self.builder.query_buffer_level_header_winusb();
         let mut reply = [0u8; 512];
-        match self.tx_exchange(&header, &mut reply).ok()? {
-            Ok(n) if n > 0 => buffer_level(&reply[..n]),
-            _ => None,
+        let bulk = self.transport.lock();
+        bulk.write_full(&header, self.write_timeout).ok()?;
+        let mut level = None;
+        for _ in 0..3 {
+            match bulk.read(&mut reply, self.read_timeout) {
+                Ok(n) if n > 0 => {
+                    if is_overlay_ack(&reply[..n]) {
+                        continue;
+                    }
+                    level = buffer_level(&reply[..n]);
+                    break;
+                }
+                _ => break,
+            }
         }
+        bulk.read_flush();
+        level
     }
 
     fn local_player_running(&mut self) -> Option<bool> {
@@ -1327,7 +1451,12 @@ impl WinUsbLcdCore {
 
     /// Poll QueryBlock at the vendor cadence, with a total wait bound.
     /// Returns the last observed level; callers must check the threshold.
-    pub(crate) fn wait_buffer(&mut self, threshold: u8, stop: Option<&AtomicBool>) -> Option<u8> {
+    /// Fails only when an overlay sent between polls interrupted the stream.
+    pub(crate) fn wait_buffer(
+        &mut self,
+        threshold: u8,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Option<u8>> {
         let mut iter = 0u32;
         let mut last = None;
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -1335,25 +1464,26 @@ impl WinUsbLcdCore {
             if lianli_transport::usb::shutting_down()
                 || stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
             {
-                return last;
+                return Ok(last);
             }
             if iter >= WAIT_BUFFER_NO_STOP_CAP || Instant::now() >= deadline {
                 debug!("Buffer wait capped after {} polls", WAIT_BUFFER_NO_STOP_CAP);
-                return last;
+                return Ok(last);
             }
             iter += 1;
             match self.query_buffer_level() {
-                Some(level) if level <= threshold => return Some(level),
+                Some(level) if level <= threshold => return Ok(Some(level)),
                 Some(level) => {
                     last = Some(level);
                     if self.transport.is_streaming() {
+                        self.flush_overlay()?;
                         self.query_stream_telemetry(level);
                     }
                     std::thread::sleep(WAIT_BUFFER_POLL)
                 }
                 None => {
                     debug!("Buffer wait aborted (no response)");
-                    return last;
+                    return Ok(last);
                 }
             }
         }
@@ -1412,6 +1542,49 @@ impl WinUsbLcdCore {
         }
         // A reply later than reply_wait would reach the next exchange.
         transport.read_flush();
+        Ok(())
+    }
+
+    /// Overlays skip the buffer-level gate of deferred control commands (see
+    /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks
+    /// and between QueryBlock polls while the buffer drains.
+    fn flush_overlay(&mut self) -> Result<()> {
+        let Some(packets) = self.transport.take_due_overlay(Instant::now()) else {
+            return Ok(());
+        };
+        let (link, timeout) = (&self.transport, self.write_timeout);
+        write_overlay_batch(
+            &mut self.playback,
+            &mut self.overlay_failing,
+            &packets,
+            |packet| Self::send_overlay_packet(link, packet, timeout),
+        )
+    }
+
+    /// One guard across write, reply read and flush, as in `send_deferred`.
+    fn send_overlay_packet(
+        link: &LcdLink<B>,
+        packet: &[u8],
+        timeout: Duration,
+    ) -> Result<(), IncompleteWrite> {
+        let bulk = link.lock();
+        // Shutdown refuses a packet that has not started, but one that has is
+        // finished even if shutdown starts between short writes.
+        if lianli_transport::usb::shutting_down() {
+            return Err(IncompleteWrite {
+                written: 0,
+                sent_nothing: true,
+                error: rusb::Error::Interrupted.into(),
+            });
+        }
+        lianli_transport::usb::with_teardown_io(timeout, || {
+            bulk.write_full_counted(packet, timeout)
+        })?;
+        let mut reply = [0u8; 512];
+        if let Err(error) = bulk.read(&mut reply, OVERLAY_REPLY_WAIT) {
+            debug!("No reply to LCD overlay packet: {error}");
+        }
+        bulk.read_flush();
         Ok(())
     }
 
@@ -1548,11 +1721,12 @@ impl WinUsbLcdCore {
             .context("LCD buffer feedback unavailable or truncated; stopping H.264 playback")?;
         if level > 3 {
             level = self
-                .wait_buffer(2, Some(stop))
+                .wait_buffer(2, Some(stop))?
                 .filter(|level| *level <= 2)
                 .context("LCD buffer did not drain; stopping H.264 playback")?;
         }
         self.flush_pending_control(Some(level));
+        self.flush_overlay()?;
         self.query_stream_telemetry(level);
         Ok(())
     }
@@ -1652,6 +1826,9 @@ impl WinUsbLcdCore {
     fn stream_begin(&mut self) {
         self.last_telemetry_query = Some(Instant::now());
         self.telemetry_retry_at = None;
+        // An overlay queued between streams belongs to the previous one.
+        self.transport.clear_overlay();
+        self.overlay_failing = false;
         let _bulk = self.transport.lock();
         self.transport.set_streaming(true);
     }
@@ -1677,6 +1854,7 @@ impl WinUsbLcdCore {
             let _bulk = self.transport.lock();
             self.transport.set_streaming(false);
         }
+        self.transport.clear_overlay();
         if !clean || stopped.is_err() || lianli_transport::usb::shutting_down() {
             // Play-safe commands are resent every tick anyway; a queued
             // ring write is kept for the next stream start or the control
@@ -1709,7 +1887,9 @@ impl WinUsbLcdCore {
         play_count: u8,
         play_tick: u32,
     ) -> Result<()> {
-        let mut file = std::fs::File::open(path).context("opening h264 file")?;
+        let mut file =
+            lianli_shared::media::open_regular_file(path).context("opening h264 file")?;
+        anyhow::ensure!(file.metadata()?.len() > 0, "Empty H.264 file");
         let mut file_buf = vec![0u8; validate_h264_chunk_size(self.transport.h264_chunk_size())?];
         let interval = chunk_interval(fps);
         let mut next_deadline = Instant::now() + interval;
@@ -1850,6 +2030,20 @@ fn tag_interrupted(error: anyhow::Error) -> anyhow::Error {
     } else {
         error
     }
+}
+
+/// An overlay batch is a playback write, so a packet the panel may hold part
+/// of latches the stream as interrupted, as a failed chunk does. A dropped
+/// batch sent nothing and leaves the stream as it was.
+fn write_overlay_batch(
+    playback: &mut PlaybackState,
+    failing: &mut bool,
+    packets: &[Vec<u8>],
+    send: impl FnMut(&[u8]) -> Result<(), IncompleteWrite>,
+) -> Result<()> {
+    playback
+        .write(|| send_overlay_packets(packets, failing, send).map(drop))
+        .map_err(tag_interrupted)
 }
 
 fn parse_local_player_state(reply: &[u8]) -> Option<bool> {
@@ -2251,6 +2445,33 @@ mod h264_negotiation_tests {
         chunk_ack[8] = 1;
         assert_eq!(super::buffer_level(&chunk_ack), Some(1));
     }
+
+    #[test]
+    fn overlay_acks_are_recognised_in_front_of_a_query_block_reply() {
+        assert!(super::is_overlay_ack(&[
+            0x66, 0xc8, 0xbf, 0xb6, 0x3b, 0x08, 0, 0, 1
+        ]));
+        assert!(super::is_overlay_ack(&[
+            0x0f, 0xc8, 0x61, 0xb9, 0x3b, 0x08, 0, 0, 1
+        ]));
+        assert!(!super::is_overlay_ack(&[
+            0x7a, 0xc8, 0x78, 0xb8, 0x3b, 0x08, 0, 0, 4
+        ]));
+        assert!(!super::is_overlay_ack(&[]));
+    }
+
+    #[test]
+    fn late_overlay_acks_give_no_buffer_credit() {
+        // PushPng ack captured from L-Connect at buffer level 3-4.
+        let push_png_ack = [0x66, 0xc8, 0xbf, 0xb6, 0x3b, 0x08, 0x00, 0x00, 0x01];
+        assert_eq!(super::buffer_level(&push_png_ack), None);
+        let mut frame_rate_ack = [0u8; 9];
+        frame_rate_ack[..6].copy_from_slice(&[0x0f, 0xc8, 0x61, 0xb9, 0x3b, 0x08]);
+        frame_rate_ack[8] = 1;
+        assert_eq!(super::buffer_level(&frame_rate_ack), None);
+        let query_block_reply = [0x7a, 0xc8, 0x78, 0xb8, 0x3b, 0x08, 0x00, 0x00, 0x04];
+        assert_eq!(super::buffer_level(&query_block_reply), Some(4));
+    }
     use super::*;
 
     fn response(size: u32) -> [u8; 12] {
@@ -2329,5 +2550,200 @@ mod local_player_tests {
         reply[0] = CMD_QUERY_BLOCK;
         reply[8] = 1;
         assert_eq!(parse_local_player_state(&reply), None);
+    }
+}
+
+#[cfg(test)]
+mod overlay_interruption_tests {
+    use super::super::overlay::overlay_packets;
+    use super::*;
+    use crate::crypto::{CMD_QUERY_BLOCK, CMD_START_PLAY, CMD_STOP_PLAY};
+    use des::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    #[derive(Clone, Copy)]
+    enum PushPng {
+        SentNothing,
+        CutOff,
+    }
+
+    /// Stands in for the panel: records what reaches it and acks StartPlay
+    /// and QueryBlock with the next scripted buffer level.
+    struct Panel {
+        levels: RefCell<VecDeque<u8>>,
+        push_png: PushPng,
+        replies: RefCell<VecDeque<[u8; 9]>>,
+        received: RefCell<Vec<&'static str>>,
+    }
+
+    impl Panel {
+        fn new(levels: impl IntoIterator<Item = u8>, push_png: PushPng) -> Self {
+            Self {
+                levels: RefCell::new(levels.into_iter().collect()),
+                push_png,
+                replies: RefCell::default(),
+                received: RefCell::default(),
+            }
+        }
+
+        fn received(&self) -> Vec<&'static str> {
+            self.received.borrow().clone()
+        }
+    }
+
+    fn opcode(packet: &[u8]) -> u8 {
+        let mut header = packet[..504].to_vec();
+        cbc::Decryptor::<des::Des>::new_from_slices(b"slv3tuzx", b"slv3tuzx")
+            .unwrap()
+            .decrypt_padded_mut::<Pkcs7>(&mut header)
+            .unwrap()[0]
+    }
+
+    impl LcdBulk for Panel {
+        fn open_device(_: Device<UsbContext>) -> Result<Self, TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn detach_and_configure_with_cancel(
+            &mut self,
+            _: &str,
+            _: impl Fn() -> bool,
+        ) -> Result<(), TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn release(&self) {
+            panic!("unexpected reopen")
+        }
+
+        fn clear_halt(&self, _: u8) -> Result<(), TransportError> {
+            panic!("unexpected halt recovery")
+        }
+
+        fn clear_halts(&self) -> Result<(), TransportError> {
+            panic!("unexpected halt recovery")
+        }
+
+        fn write(&self, _: &[u8], _: Duration) -> Result<usize, TransportError> {
+            panic!("unexpected single transfer")
+        }
+
+        fn write_full(&self, packet: &[u8], _: Duration) -> Result<(), TransportError> {
+            let command = opcode(packet);
+            self.received.borrow_mut().push(match command {
+                CMD_START_PLAY => "StartPlay",
+                CMD_QUERY_BLOCK => "QueryBlock",
+                CMD_GET_H2_PARAMS => "GetH2Params",
+                CMD_STOP_PLAY => "StopPlay",
+                other => panic!("unexpected LCD command {other:#04x}"),
+            });
+            if matches!(command, CMD_START_PLAY | CMD_QUERY_BLOCK) {
+                if let Some(level) = self.levels.borrow_mut().pop_front() {
+                    self.replies
+                        .borrow_mut()
+                        .push_back([command, 0, 0, 0, 0, 0, 0, 0, level]);
+                }
+            }
+            Ok(())
+        }
+
+        fn write_full_counted(&self, packet: &[u8], _: Duration) -> Result<(), IncompleteWrite> {
+            match (opcode(packet), self.push_png) {
+                (CMD_FRAME_RATE, _) => {
+                    self.received.borrow_mut().push("FrameRate");
+                    Ok(())
+                }
+                (CMD_PUSH_PNG, PushPng::SentNothing) => Err(IncompleteWrite {
+                    written: 0,
+                    sent_nothing: true,
+                    error: rusb::Error::Timeout.into(),
+                }),
+                (CMD_PUSH_PNG, PushPng::CutOff) => {
+                    self.received.borrow_mut().push("part of PushPng");
+                    Err(IncompleteWrite {
+                        written: 512,
+                        sent_nothing: false,
+                        error: rusb::Error::Timeout.into(),
+                    })
+                }
+                (other, _) => panic!("unexpected overlay command {other:#04x}"),
+            }
+        }
+
+        fn read(&self, buf: &mut [u8], _: Duration) -> Result<usize, TransportError> {
+            let reply = self
+                .replies
+                .borrow_mut()
+                .pop_front()
+                .ok_or(rusb::Error::Timeout)?;
+            buf[..reply.len()].copy_from_slice(&reply);
+            Ok(reply.len())
+        }
+
+        fn read_flush(&self) {
+            self.replies.borrow_mut().clear();
+        }
+    }
+
+    /// A 3D theme stream after its overlay thread queued a PNG.
+    fn streaming_with_overlay(panel: Panel) -> WinUsbLcdCore<Panel> {
+        let mut core = WinUsbLcdCore::from_shared(
+            Arc::new(LcdLink::new(panel, None)),
+            ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            "HydroShift II OLED Curve".into(),
+            Duration::from_secs(2),
+            Duration::from_millis(200),
+            true,
+        );
+        core.stream_begin();
+        let overlay = overlay_packets(&mut PacketBuilder::new(), b"png", 30).unwrap();
+        core.transport.queue_overlay(overlay);
+        core
+    }
+
+    #[test]
+    fn overlay_that_sent_nothing_is_dropped_and_the_stream_goes_on() {
+        let mut core = streaming_with_overlay(Panel::new([2, 2], PushPng::SentNothing));
+        let stop = AtomicBool::new(false);
+        for _ in 0..2 {
+            core.send_h264_chunk(&[0; 4], false, 1, 0, &stop).unwrap();
+        }
+        core.stream_end(true, true).unwrap();
+        assert_eq!(
+            core.transport.lock().received(),
+            ["StartPlay", "FrameRate", "StartPlay", "StopPlay"]
+        );
+    }
+
+    #[test]
+    fn overlay_cut_off_part_way_ends_the_stream_tagged_with_nothing_after_it() {
+        for (levels, received) in [
+            // The overlay goes out after the chunk.
+            (
+                vec![2],
+                ["StartPlay", "FrameRate", "part of PushPng"].as_slice(),
+            ),
+            // It goes out between QueryBlock polls while the buffer drains.
+            (
+                vec![4, 4],
+                ["StartPlay", "QueryBlock", "FrameRate", "part of PushPng"].as_slice(),
+            ),
+        ] {
+            let mut core = streaming_with_overlay(Panel::new(levels, PushPng::CutOff));
+            // The playback latch does not gate GetH2Params, so due telemetry
+            // shows any step that runs after the cut-off.
+            core.transport.request_stream_telemetry();
+            core.last_telemetry_query = None;
+            let stop = AtomicBool::new(false);
+            let error = core
+                .send_h264_chunk(&[0; 4], false, 1, 0, &stop)
+                .unwrap_err();
+            assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
+            let next_chunk = core.send_h264_chunk(&[0; 4], false, 1, 0, &stop);
+            assert!(next_chunk.unwrap_err().is::<LcdTransferInterrupted>());
+            assert!(core.stream_end(false, true).is_err());
+            assert_eq!(core.transport.lock().received(), received);
+        }
     }
 }

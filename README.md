@@ -39,6 +39,7 @@ The interface follows your desktop's accent color and light or dark preference. 
   theme and colors shown on AIO screens.
 - **LCD screens.** Show images, GIFs, videos, solid colors, sensor gauges or custom
   templates, with live previews, framing, brightness and rotation.
+  The HydroShift II OLED Curve can also play [3D themes with live readings](docs/curve-themes.md).
 - **Lighting.** Hardware and software RGB effects per zone, presets, direct per-LED
   control and an optional OpenRGB SDK server.
 - **Desktop mode.** Use supported screens as an extra monitor.

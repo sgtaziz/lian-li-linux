@@ -7,6 +7,9 @@ export default {
     unreported:
       "Changes are disabled: this daemon cannot report compatibility. Update both applications and restart the selected daemon cleanly.",
   },
+  themeImport: {
+    failed: "Could not import 3D themes. {error}",
+  },
   ipc: {
     connectFailed: "cannot connect to daemon at {path}: {error}",
     responseFailed: "Daemon response failed. The request was not retried because it may have been applied: {error}",

@@ -138,6 +138,7 @@ fn prepare_media_asset_image_produces_static_even_when_h264_screen() {
         aio_512_frame: None,
         brightness: None,
         framing: Default::default(),
+        theme3d: None,
     };
 
     let asset =
@@ -169,6 +170,7 @@ fn prepare_media_asset_color_produces_static_even_when_h264_screen() {
         aio_512_frame: None,
         brightness: None,
         framing: Default::default(),
+        theme3d: None,
     };
 
     let asset =

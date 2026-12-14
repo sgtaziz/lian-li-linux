@@ -660,6 +660,16 @@ fn handle_request(
         }
 
         IpcRequest::GetLcdTemplates => super::templates::get(state),
+        IpcRequest::List3dThemes => {
+            let (library, user) = {
+                let state = state.lock();
+                (
+                    lianli_shared::theme3d::library_folder(&state.config_path),
+                    state.info.mode == DaemonMode::User,
+                )
+            };
+            super::theme3d::list(&library, user)
+        }
         IpcRequest::SetLcdTemplates { templates } => super::templates::set(state, tx, templates),
         IpcRequest::MergeLcdTemplates { originals, copies } => {
             super::templates::merge(state, tx, originals, copies)

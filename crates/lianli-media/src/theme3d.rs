@@ -1,0 +1,1383 @@
+use crate::common::MediaError;
+use crate::custom::helpers::{fast_overlay, resolve_sensor_source};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
+use lianli_shared::media::SensorSourceConfig;
+use lianli_shared::sensors::enumerate::{gpu, hwmon, net_disk};
+use lianli_shared::sensors::{
+    pick_source_for_category, read_sensor_value, ResolvedSensor, SensorCategory, SensorInfo,
+    SensorSource,
+};
+use lianli_shared::theme3d::{
+    load_manifest, metric_category, metric_unit, Theme3dBar, Theme3dManifest, Theme3dSettings,
+    Theme3dSlotConfig, Theme3dSlotLayout, Theme3dUnit,
+};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
+
+const SENSOR_RETRY: Duration = Duration::from_secs(2);
+const NVIDIA_LIST_MAX_WAIT: Duration = Duration::from_secs(64);
+const CANVAS_WIDTH: u32 = 1080;
+const CANVAS_HEIGHT: u32 = 2288;
+/// L-Connect advances each digit by its sprite length minus this many pixels,
+/// as measured on its own overlays, so neighbouring digit sprites overlap.
+const DIGIT_OVERLAP: i32 = 6;
+const DIGIT_GLYPHS: [&str; 11] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "dot"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormattedValue {
+    pub text: String,
+    pub unit_key: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitSet {
+    Three,
+    Four,
+}
+
+fn unit_key(unit: Theme3dUnit) -> &'static str {
+    match unit {
+        Theme3dUnit::Percent => "PERCENT",
+        Theme3dUnit::Celsius => "C",
+        Theme3dUnit::Rpm => "RPM",
+        Theme3dUnit::Watt => "W",
+        Theme3dUnit::Volt => "V",
+        Theme3dUnit::Ghz => "GHZ",
+        Theme3dUnit::Gb => "GB",
+        Theme3dUnit::Speed => "MB-S",
+    }
+}
+
+pub(crate) fn unit_sprite_keys(unit: Theme3dUnit) -> Vec<&'static str> {
+    match unit {
+        Theme3dUnit::Speed => vec!["KB-S", "MB-S"],
+        _ => vec![unit_key(unit)],
+    }
+}
+
+/// lianli reads clocks in MHz and voltages in mV. Speed stays in MB/s even
+/// when the text switches to KB/s, so a bar maximum keeps one meaning.
+fn display_value(unit: Theme3dUnit, value: f32) -> f32 {
+    match unit {
+        Theme3dUnit::Ghz | Theme3dUnit::Volt => value / 1000.0,
+        _ => value,
+    }
+}
+
+fn bar_fraction(unit: Theme3dUnit, bar_max: Option<f32>, value: f32) -> f32 {
+    let range = match unit {
+        Theme3dUnit::Percent | Theme3dUnit::Celsius => 100.0,
+        _ => bar_max
+            .filter(|max| max.is_finite() && *max > 0.0)
+            .unwrap_or(100.0),
+    };
+    display_value(unit, value) / range
+}
+
+pub fn format_value(unit: Theme3dUnit, value: f32) -> Option<FormattedValue> {
+    if !value.is_finite() {
+        return None;
+    }
+    let value = display_value(unit, if value > 0.0 { value } else { 0.0 });
+    let (text, unit_key) = match unit {
+        Theme3dUnit::Percent | Theme3dUnit::Celsius | Theme3dUnit::Rpm | Theme3dUnit::Watt => {
+            (format!("{:.0}", value.round()), unit_key(unit))
+        }
+        Theme3dUnit::Volt | Theme3dUnit::Ghz => (format!("{value:.2}"), unit_key(unit)),
+        Theme3dUnit::Gb => (format!("{value:.1}"), unit_key(unit)),
+        Theme3dUnit::Speed if value < 1.0 => (format!("{:.0}", (value * 1000.0).round()), "KB-S"),
+        Theme3dUnit::Speed => (format!("{value:.1}"), "MB-S"),
+    };
+    Some(FormattedValue { text, unit_key })
+}
+
+pub fn digit_set_for(text: &str) -> DigitSet {
+    if text.chars().filter(char::is_ascii_digit).count() >= 4 {
+        DigitSet::Four
+    } else {
+        DigitSet::Three
+    }
+}
+
+fn load_sprite(path: &Path) -> Result<RgbaImage, MediaError> {
+    let bytes = lianli_shared::theme3d::read_regular(path, 2 * 1024 * 1024).map_err(|e| {
+        MediaError::InvalidConfig(format!("Reading theme sprite {}: {e}", path.display()))
+    })?;
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map(|image| image.into_rgba8())
+        .map_err(|error| {
+            MediaError::InvalidConfig(format!("3D theme sprite {}: {error}", path.display()))
+        })
+}
+
+fn draw_centred(canvas: &mut RgbaImage, sprite: &RgbaImage, centre: [i32; 2]) {
+    fast_overlay(
+        canvas,
+        sprite,
+        i64::from(centre[0]) - i64::from(sprite.width() / 2),
+        i64::from(centre[1]) - i64::from(sprite.height() / 2),
+    );
+}
+
+struct DigitSprites {
+    three: Vec<RgbaImage>,
+    four: Vec<RgbaImage>,
+}
+
+impl DigitSprites {
+    fn load(sprites: &Path) -> Result<Self, MediaError> {
+        let load_set = |folder: &str| {
+            DIGIT_GLYPHS
+                .iter()
+                .map(|glyph| load_sprite(&sprites.join(folder).join(format!("{glyph}.png"))))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Self {
+            three: load_set("digits3")?,
+            four: load_set("digits4")?,
+        })
+    }
+
+    fn glyph(&self, set: DigitSet, ch: char) -> Option<&RgbaImage> {
+        let index = match ch {
+            '0'..='9' => ch as usize - '0' as usize,
+            '.' => 10,
+            _ => return None,
+        };
+        match set {
+            DigitSet::Three => self.three.get(index),
+            DigitSet::Four => self.four.get(index),
+        }
+    }
+
+    fn draw(&self, canvas: &mut RgbaImage, text: &str, centre: [i32; 2]) {
+        let set = digit_set_for(text);
+        let glyphs: Vec<&RgbaImage> = text.chars().filter_map(|ch| self.glyph(set, ch)).collect();
+        let advance = |glyph: &RgbaImage| glyph.height() as i32 - DIGIT_OVERLAP;
+        let run: i32 = glyphs.iter().map(|glyph| advance(glyph)).sum();
+        let mut y = centre[1] - run / 2;
+        for glyph in glyphs {
+            fast_overlay(
+                canvas,
+                glyph,
+                i64::from(centre[0]) - i64::from(glyph.width() / 2),
+                i64::from(y),
+            );
+            y += advance(glyph);
+        }
+    }
+}
+
+fn fill_bar(canvas: &mut RgbaImage, bar: &Theme3dBar, fraction: f32) {
+    let [x, y, w, h] = bar.rect;
+    let filled = (fraction.clamp(0.0, 1.0) * h as f32).round() as i32;
+    let lerp =
+        |from: u8, to: u8, t: f32| (from as f32 + (to as f32 - from as f32) * t).round() as u8;
+    for row in 0..filled {
+        let t = if h > 1 {
+            row as f32 / (h - 1) as f32
+        } else {
+            0.0
+        };
+        let colour = Rgba([
+            lerp(bar.from[0], bar.to[0], t),
+            lerp(bar.from[1], bar.to[1], t),
+            lerp(bar.from[2], bar.to[2], t),
+            255,
+        ]);
+        for col in x..x + w {
+            if let Some(pixel) = canvas.get_pixel_mut_checked(col as u32, (y + row) as u32) {
+                *pixel = colour;
+            }
+        }
+    }
+}
+
+/// What a slot reads: the sensor picked for it, or the category Automatic picks from.
+enum SensorLookup {
+    Source(SensorSourceConfig),
+    Category(SensorCategory),
+}
+
+impl SensorLookup {
+    fn for_slot(config: Option<&Theme3dSlotConfig>, metric: &str) -> Option<Self> {
+        match config.and_then(|config| config.source.clone()) {
+            Some(source) => Some(Self::Source(source)),
+            None => metric_category(metric).map(Self::Category),
+        }
+    }
+
+    fn resolve(&self, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
+        match self {
+            Self::Source(source) => resolve_listed(source, sensors),
+            Self::Category(category) => {
+                resolve_listed(&pick_source_for_category(*category, sensors)?, sensors)
+            }
+        }
+    }
+
+    /// Automatic picks from the sensor list, and a rate sensor takes its divider from it.
+    fn reads_list(&self) -> bool {
+        match self {
+            Self::Source(source) => is_rate(source),
+            Self::Category(_) => true,
+        }
+    }
+}
+
+fn is_rate(source: &SensorSourceConfig) -> bool {
+    matches!(
+        source,
+        SensorSourceConfig::NetworkRx { .. }
+            | SensorSourceConfig::NetworkTx { .. }
+            | SensorSourceConfig::DiskRead { .. }
+            | SensorSourceConfig::DiskWrite { .. }
+    )
+}
+
+/// A rate sensor resolves even while its device is missing, and its divider
+/// comes from the list. One the list lacks, such as on an interface added
+/// since, waits for a listing that has it, because divider 1 would show bytes
+/// per second as megabytes per second.
+fn resolve_listed(source: &SensorSourceConfig, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
+    if is_rate(source) {
+        let target = source.to_sensor_source();
+        if !sensors.iter().any(|sensor| sensor.source == target) {
+            return None;
+        }
+    }
+    resolve_sensor_source(source, sensors)
+}
+
+/// A sensor missing when the theme is prepared, such as the network before its
+/// default route exists, is looked up again every SENSOR_RETRY until found.
+struct SlotSensor {
+    lookup: Option<SensorLookup>,
+    resolved: Option<ResolvedSensor>,
+    retry_at: Option<Instant>,
+}
+
+impl SlotSensor {
+    fn new(lookup: Option<SensorLookup>, sensors: &[SensorInfo], now: Instant) -> Self {
+        let resolved = lookup.as_ref().and_then(|lookup| lookup.resolve(sensors));
+        let retry_at = (lookup.is_some() && resolved.is_none()).then(|| now + SENSOR_RETRY);
+        Self {
+            lookup,
+            resolved,
+            retry_at,
+        }
+    }
+
+    fn current(
+        &mut self,
+        now: Instant,
+        resolve: impl FnOnce(&SensorLookup) -> Option<ResolvedSensor>,
+    ) -> Option<ResolvedSensor> {
+        if let (Some(lookup), Some(retry_at)) = (&self.lookup, self.retry_at) {
+            if now >= retry_at {
+                self.resolved = resolve(lookup);
+                self.retry_at = self.resolved.is_none().then(|| now + SENSOR_RETRY);
+            }
+        }
+        self.resolved.clone()
+    }
+}
+
+/// The sensors that Automatic picks and sensor dividers come from. A lookup
+/// whose result depends on the list refreshes it first. Only Automatic lists
+/// NVIDIA GPUs, because that runs nvidia-smi and a picked NVIDIA sensor needs
+/// no divider.
+struct SensorList {
+    sensors: Vec<SensorInfo>,
+    devices: Option<Vec<Vec<OsString>>>,
+    nvidia: NvidiaListing,
+}
+
+/// Only nvidia-smi lists NVIDIA GPUs. It can take seconds and has no timeout
+/// here, so it runs on a thread of its own, never in the overlay worker.
+struct NvidiaListing {
+    running: Option<Receiver<Vec<SensorInfo>>>,
+    next: Option<Instant>,
+    wait: Duration,
+}
+
+impl SensorList {
+    fn new(sensors: &[SensorInfo]) -> Self {
+        Self {
+            sensors: sensors.to_vec(),
+            devices: None,
+            nvidia: NvidiaListing {
+                running: None,
+                next: None,
+                wait: SENSOR_RETRY,
+            },
+        }
+    }
+
+    fn resolve(&mut self, lookup: &SensorLookup, now: Instant) -> Option<ResolvedSensor> {
+        self.resolve_with(lookup, now, sensor_devices, relist)
+    }
+
+    fn resolve_with(
+        &mut self,
+        lookup: &SensorLookup,
+        now: Instant,
+        devices: impl FnOnce() -> Vec<Vec<OsString>>,
+        relist: impl FnOnce(&[SensorInfo]) -> Vec<SensorInfo>,
+    ) -> Option<ResolvedSensor> {
+        if lookup.reads_list() {
+            self.refresh_with(devices(), relist);
+        }
+        if let SensorLookup::Category(category) = lookup {
+            // Waiting for the listing keeps the pick preparation makes, which prefers NVIDIA.
+            if may_pick_nvidia(*category)
+                && self.refresh_nvidia(now, nvidia_driver_lists_gpus, list_nvidia_gpus)
+            {
+                return None;
+            }
+        }
+        lookup.resolve(&self.sensors)
+    }
+
+    /// The list from preparation lacks drivers, network interfaces and disks
+    /// added since. Listing again only when those change keeps a sensor this
+    /// machine lacks from reading every hwmon input on each retry.
+    fn refresh_with(
+        &mut self,
+        devices: Vec<Vec<OsString>>,
+        relist: impl FnOnce(&[SensorInfo]) -> Vec<SensorInfo>,
+    ) {
+        if self.devices.as_ref() != Some(&devices) {
+            self.sensors = relist(&self.sensors);
+            self.devices = Some(devices);
+        }
+    }
+
+    /// Lists NVIDIA GPUs when the driver shows one and the list has none, as
+    /// after a late driver load. When a listing finds none, as when nvidia-smi
+    /// cannot reach the driver, the wait before the next one doubles. Returns
+    /// whether a listing is running.
+    fn refresh_nvidia(
+        &mut self,
+        now: Instant,
+        driver_lists_gpus: impl FnOnce() -> bool,
+        start: impl FnOnce() -> Option<Receiver<Vec<SensorInfo>>>,
+    ) -> bool {
+        if let Some(running) = &self.nvidia.running {
+            match running.try_recv() {
+                Ok(listed) => {
+                    // Automatic GPU usage takes the first GPU listed, and
+                    // preparation lists NVIDIA before AMD.
+                    let at = self
+                        .sensors
+                        .iter()
+                        .position(|sensor| {
+                            matches!(sensor.source, SensorSource::AmdGpuUsage { .. })
+                        })
+                        .unwrap_or(self.sensors.len());
+                    let amd_and_after = self.sensors.split_off(at);
+                    self.sensors.extend(listed);
+                    self.sensors.extend(amd_and_after);
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.nvidia.running = None;
+        }
+        let listed = self
+            .sensors
+            .iter()
+            .any(|sensor| matches!(sensor.source, SensorSource::NvidiaGpu { .. }));
+        if listed || self.nvidia.next.is_some_and(|next| now < next) || !driver_lists_gpus() {
+            return false;
+        }
+        self.nvidia.next = Some(now + self.nvidia.wait);
+        self.nvidia.wait = (self.nvidia.wait * 2).min(NVIDIA_LIST_MAX_WAIT);
+        self.nvidia.running = start();
+        self.nvidia.running.is_some()
+    }
+}
+
+fn may_pick_nvidia(category: SensorCategory) -> bool {
+    matches!(
+        category,
+        SensorCategory::GpuTemp
+            | SensorCategory::GpuUsage
+            | SensorCategory::GpuMemUsage
+            | SensorCategory::GpuMemFree
+            | SensorCategory::GpuMemTotal
+            | SensorCategory::GpuClockCore
+            | SensorCategory::GpuClockMemory
+    )
+}
+
+/// The NVIDIA driver adds a folder here for each GPU it drives.
+fn nvidia_driver_lists_gpus() -> bool {
+    std::fs::read_dir("/proc/driver/nvidia/gpus").is_ok_and(|mut gpus| gpus.next().is_some())
+}
+
+fn list_nvidia_gpus() -> Option<Receiver<Vec<SensorInfo>>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    // Detached: nvidia-smi cannot be interrupted, and the thread holds only its sender.
+    let spawned = std::thread::Builder::new()
+        .name("lcd-3d-nvidia".into())
+        .spawn(move || {
+            let mut sensors = Vec::new();
+            gpu::enumerate_nvidia(&mut sensors);
+            let _ = sender.send(sensors);
+        });
+    match spawned {
+        Ok(_) => Some(receiver),
+        Err(error) => {
+            warn!("Cannot list NVIDIA GPUs for a 3D theme: {error}");
+            None
+        }
+    }
+}
+
+/// Names the hwmon devices, network interfaces and disks that relist lists
+/// sensors for. A late amdgpu adds a hwmon device too, which covers its GPU
+/// usage sensor.
+fn sensor_devices() -> Vec<Vec<OsString>> {
+    ["/sys/class/hwmon", "/sys/class/net", "/sys/block"]
+        .into_iter()
+        .map(|dir| {
+            let mut names: Vec<OsString> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect();
+            names.sort_unstable();
+            names
+        })
+        .collect()
+}
+
+/// Lists hwmon, AMD GPU, network and disk sensors again and keeps the rest
+/// from preparation. NVIDIA GPUs are listed apart because that runs
+/// nvidia-smi, and AMD GPU names come from lspci but only label sensors.
+fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
+    relist_with(previous, || {
+        let gpu_names = HashMap::new();
+        let mut sensors = hwmon::walk_hwmon(&gpu_names);
+        gpu::enumerate_amd(&gpu_names, &mut sensors);
+        net_disk::enumerate_network(&mut sensors);
+        net_disk::enumerate_disk(&mut sensors);
+        sensors
+    })
+}
+
+fn relist_with(
+    previous: &[SensorInfo],
+    list_devices: impl FnOnce() -> Vec<SensorInfo>,
+) -> Vec<SensorInfo> {
+    let mut sensors: Vec<SensorInfo> = previous
+        .iter()
+        .filter(|sensor| {
+            !matches!(
+                sensor.source,
+                SensorSource::Hwmon { .. }
+                    | SensorSource::AmdGpuUsage { .. }
+                    | SensorSource::NetworkRate { .. }
+                    | SensorSource::DiskRate { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    sensors.extend(list_devices());
+    sensors
+}
+
+struct Slot {
+    metric: String,
+    unit: Theme3dUnit,
+    layout: Theme3dSlotLayout,
+    bar_max: Option<f32>,
+    label: RgbaImage,
+    units: Vec<(&'static str, RgbaImage)>,
+}
+
+impl Slot {
+    fn load(
+        manifest: &Theme3dManifest,
+        layout: &Theme3dSlotLayout,
+        config: Option<&Theme3dSlotConfig>,
+        sprites: &Path,
+    ) -> Result<Self, MediaError> {
+        let metric = config
+            .and_then(|config| config.metric.as_deref())
+            .filter(|metric| manifest.labels.iter().any(|label| label == metric))
+            .unwrap_or(&layout.metric)
+            .to_string();
+        // Checked before the metric names a sprite file, so only known names reach the path.
+        let unit = metric_unit(&metric).ok_or_else(|| {
+            MediaError::InvalidConfig(format!("3D theme metric '{metric}' is not supported"))
+        })?;
+        let label = load_sprite(&sprites.join("label").join(format!("{metric}.png")))?;
+        let units = unit_sprite_keys(unit)
+            .into_iter()
+            .map(|key| {
+                let sprite = load_sprite(&sprites.join("unit").join(format!("{key}.png")))?;
+                Ok((key, sprite))
+            })
+            .collect::<Result<Vec<_>, MediaError>>()?;
+        Ok(Self {
+            metric,
+            unit,
+            layout: layout.clone(),
+            bar_max: config.and_then(|config| config.bar_max),
+            label,
+            units,
+        })
+    }
+
+    fn draw(&self, canvas: &mut RgbaImage, value: Option<f32>, digits: &DigitSprites) {
+        let value = value.filter(|value| value.is_finite());
+        if let (Some(bar), Some(value)) = (&self.layout.bar, value) {
+            fill_bar(canvas, bar, bar_fraction(self.unit, self.bar_max, value));
+        }
+        draw_centred(canvas, &self.label, self.layout.label_center);
+        let formatted = value.and_then(|value| format_value(self.unit, value));
+        let key = formatted
+            .as_ref()
+            .map_or(unit_key(self.unit), |formatted| formatted.unit_key);
+        if let Some((_, sprite)) = self.units.iter().find(|(name, _)| *name == key) {
+            draw_centred(canvas, sprite, self.layout.unit_center);
+        }
+        if let Some(formatted) = formatted {
+            digits.draw(canvas, &formatted.text, self.layout.value_center);
+        }
+    }
+}
+
+pub struct Theme3dAsset {
+    id: String,
+    video: PathBuf,
+    fps: f32,
+    hide_ranges: Vec<[u32; 2]>,
+    slots: Vec<Slot>,
+    digits: Option<DigitSprites>,
+    sensors: Mutex<Sensors>,
+}
+
+struct Sensors {
+    list: SensorList,
+    slots: Vec<SlotSensor>,
+}
+
+impl std::fmt::Debug for Theme3dAsset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Theme3dAsset")
+            .field("id", &self.id)
+            .field("video", &self.video)
+            .field("fps", &self.fps)
+            .field("hide_ranges", &self.hide_ranges)
+            .field(
+                "metrics",
+                &self
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.metric)
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Theme3dAsset {
+    pub fn load(
+        theme_json: &Path,
+        settings: Option<&Theme3dSettings>,
+        all_sensors: &[SensorInfo],
+    ) -> Result<Theme3dAsset, MediaError> {
+        let manifest = load_manifest(theme_json)
+            .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
+        if settings.is_some_and(|s| s.theme != manifest.id) {
+            return Err(MediaError::InvalidConfig("3D theme id mismatch".into()));
+        }
+        let dir = theme_json.parent().unwrap_or_else(|| Path::new(""));
+        let video = dir.join(&manifest.video);
+        if !video.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            return Err(MediaError::InvalidConfig(format!(
+                "3D theme video {} is missing",
+                video.display()
+            )));
+        }
+        let sprites = dir.join("sprites");
+        let now = Instant::now();
+        let (slots, slot_sensors): (Vec<Slot>, Vec<SlotSensor>) = manifest
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(index, layout)| {
+                let config = settings.and_then(|settings| settings.slots.get(index));
+                let slot = Slot::load(&manifest, layout, config, &sprites)?;
+                let lookup = SensorLookup::for_slot(config, &slot.metric);
+                Ok((slot, SlotSensor::new(lookup, all_sensors, now)))
+            })
+            .collect::<Result<Vec<_>, MediaError>>()?
+            .into_iter()
+            .unzip();
+        let digits = if slots.is_empty() {
+            None
+        } else {
+            Some(DigitSprites::load(&sprites)?)
+        };
+        Ok(Self {
+            id: manifest.id,
+            video,
+            fps: manifest.fps,
+            hide_ranges: manifest.hide_ranges,
+            slots,
+            digits,
+            sensors: Mutex::new(Sensors {
+                list: SensorList::new(all_sensors),
+                slots: slot_sensors,
+            }),
+        })
+    }
+
+    pub fn video_path(&self) -> &Path {
+        &self.video
+    }
+
+    pub fn fps(&self) -> f32 {
+        self.fps
+    }
+
+    pub fn hide_ranges(&self) -> &[[u32; 2]] {
+        &self.hide_ranges
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    pub fn read_values(&self) -> Vec<Option<f32>> {
+        let now = Instant::now();
+        self.read_values_at(now, |list, lookup| list.resolve(lookup, now))
+    }
+
+    fn read_values_at(
+        &self,
+        now: Instant,
+        mut resolve: impl FnMut(&mut SensorList, &SensorLookup) -> Option<ResolvedSensor>,
+    ) -> Vec<Option<f32>> {
+        // Released before reading, because a command sensor runs a process.
+        let resolved: Vec<Option<ResolvedSensor>> = {
+            let mut sensors = self.sensors.lock();
+            let Sensors { list, slots } = &mut *sensors;
+            self.slots
+                .iter()
+                .zip(slots.iter_mut())
+                .map(|(slot, sensor)| {
+                    let retrying = sensor.retry_at.is_some();
+                    let current = sensor.current(now, |lookup| resolve(list, lookup));
+                    if retrying && current.is_some() {
+                        debug!(
+                            "3D theme '{}' found the sensor for {}",
+                            self.id, slot.metric
+                        );
+                    }
+                    current
+                })
+                .collect()
+        };
+        resolved
+            .iter()
+            .map(|sensor| {
+                sensor
+                    .as_ref()
+                    .and_then(|sensor| read_sensor_value(sensor).ok())
+                    .filter(|value| value.is_finite())
+            })
+            .collect()
+    }
+
+    pub fn render_overlay(&self, values: &[Option<f32>]) -> Result<Vec<u8>, MediaError> {
+        let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+        if let Some(digits) = &self.digits {
+            for (index, slot) in self.slots.iter().enumerate() {
+                slot.draw(&mut canvas, values.get(index).copied().flatten(), digits);
+            }
+        }
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+            .write_image(
+                canvas.as_raw(),
+                CANVAS_WIDTH,
+                CANVAS_HEIGHT,
+                ExtendedColorType::Rgba8,
+            )?;
+        Ok(png)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lianli_shared::config::LcdConfig;
+    use lianli_shared::screen::ScreenInfo;
+
+    // (capture-relative layer file, theme id, value read in the image)
+    const GOLDENS: &[(&str, &str, f32)] = &[
+        (
+            "hs2-lcd-20261208-150442.decoded/layers/0001_png_d7a0ae2542.png",
+            "3D9tech",
+            58.0,
+        ),
+        (
+            "hs2-lcd-20261208-152211.decoded/layers/0047_png_adc506f108.png",
+            "3D7case",
+            71.0,
+        ),
+        (
+            "hs2-lcd-20261208-152211.decoded/layers/0053_png_72025c5ccc.png",
+            "3D8space",
+            71.0,
+        ),
+    ];
+
+    const MANIFEST: &str = r#"{"version":1,"id":"t","name":"t","fps":25.0,"video":"video.h264",
+      "video_mp4":"video.mp4","preview":"preview.jpg","labels":[],"units":[],"slots":[]}"#;
+
+    fn data_dir(var: &str) -> PathBuf {
+        let dir = std::env::var_os(var)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| panic!("set {var}"));
+        assert!(dir.is_dir(), "{} is missing (set {var})", dir.display());
+        dir
+    }
+
+    fn themes_dir() -> PathBuf {
+        data_dir("HS2_3D_THEMES_DIR")
+    }
+
+    fn captures_dir() -> PathBuf {
+        data_dir("HS2_CAPTURES_DIR")
+    }
+
+    fn render(asset: &Theme3dAsset, values: &[Option<f32>]) -> image::RgbaImage {
+        let png = asset.render_overlay(values).unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (1080, 2288));
+        image
+    }
+
+    fn opaque_in(image: &image::RgbaImage, x: (i32, i32), y: (i32, i32)) -> usize {
+        let mut count = 0;
+        for py in y.0.max(0)..y.1.min(image.height() as i32) {
+            for px in x.0.max(0)..x.1.min(image.width() as i32) {
+                if image.get_pixel(px as u32, py as u32)[3] > 16 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    fn sprite_box(theme: &Path, sprite: &str, centre: [i32; 2]) -> ((i32, i32), (i32, i32)) {
+        let (w, h) = image::image_dimensions(theme.join("sprites").join(sprite)).unwrap();
+        let (w, h) = (w as i32, h as i32);
+        (
+            (centre[0] - w / 2, centre[0] - w / 2 + w),
+            (centre[1] - h / 2, centre[1] - h / 2 + h),
+        )
+    }
+
+    fn pixels_differ(a: &image::Rgba<u8>, b: &image::Rgba<u8>) -> bool {
+        if a[3].abs_diff(b[3]) > 16 {
+            return true;
+        }
+        a[3] > 64 && b[3] > 64 && (0..3).any(|c| a[c].abs_diff(b[c]) > 24)
+    }
+
+    #[test]
+    fn format_value_table() {
+        let f = |u, v| format_value(u, v).map(|x| (x.text, x.unit_key));
+        assert_eq!(
+            f(Theme3dUnit::Percent, 57.6),
+            Some(("58".into(), "PERCENT"))
+        );
+        assert_eq!(f(Theme3dUnit::Speed, 0.4567), Some(("457".into(), "KB-S")));
+        assert_eq!(f(Theme3dUnit::Speed, 12.34), Some(("12.3".into(), "MB-S")));
+        assert_eq!(f(Theme3dUnit::Ghz, 4850.0), Some(("4.85".into(), "GHZ")));
+        assert_eq!(f(Theme3dUnit::Volt, 1240.0), Some(("1.24".into(), "V")));
+        assert_eq!(f(Theme3dUnit::Volt, -5.0), Some(("0.00".into(), "V")));
+        assert_eq!(f(Theme3dUnit::Celsius, -3.0), Some(("0".into(), "C")));
+        assert_eq!(format_value(Theme3dUnit::Rpm, f32::NAN), None);
+        assert_eq!(digit_set_for("100"), DigitSet::Three);
+        assert_eq!(digit_set_for("1200"), DigitSet::Four);
+        assert_eq!(digit_set_for("12.3"), DigitSet::Three);
+    }
+
+    #[test]
+    fn bar_fraction_uses_display_units() {
+        assert_eq!(bar_fraction(Theme3dUnit::Ghz, Some(5.0), 2500.0), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Volt, Some(2.0), 1000.0), 0.5);
+        // 0.5 MB/s is shown as 500 KB-S, but the bar still counts in MB/s.
+        assert_eq!(bar_fraction(Theme3dUnit::Speed, Some(1.0), 0.5), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Percent, Some(5.0), 50.0), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Rpm, None, 50.0), 0.5);
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library and HS2_CAPTURES_DIR to the L-Connect captures"]
+    fn overlay_matches_lconnect_goldens() {
+        let (themes, captures) = (themes_dir(), captures_dir());
+        for (file, theme, value) in GOLDENS {
+            let golden_path = captures.join(file);
+            assert!(
+                golden_path.is_file(),
+                "{} is missing",
+                golden_path.display()
+            );
+            let asset =
+                Theme3dAsset::load(&themes.join(theme).join("theme.json"), None, &[]).unwrap();
+            let rendered = render(&asset, &[Some(*value)]);
+            let golden = image::open(&golden_path).unwrap().to_rgba8();
+            let differing = rendered
+                .pixels()
+                .zip(golden.pixels())
+                .filter(|(a, b)| pixels_differ(a, b))
+                .count();
+            let percent = differing as f64 * 100.0 / (1080.0 * 2288.0);
+            eprintln!("{theme} {value}: {differing} pixels differ ({percent:.4}%)");
+            if percent > 0.5 {
+                let out = std::env::temp_dir().join(format!("theme3d-{theme}-rendered.png"));
+                rendered.save(&out).unwrap();
+                panic!(
+                    "{theme}: {percent:.3}% of pixels differ from {}; rendered overlay saved to {}",
+                    golden_path.display(),
+                    out.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
+    fn missing_value_draws_label_and_unit_only() {
+        let theme = themes_dir().join("3D9tech");
+        let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
+        let slot = &manifest.slots[0];
+        let asset = Theme3dAsset::load(&theme.join("theme.json"), None, &[]).unwrap();
+
+        let (dw, dh) = image::image_dimensions(theme.join("sprites/digits3/8.png")).unwrap();
+        let digit_x = (
+            slot.value_center[0] - dw as i32 / 2,
+            slot.value_center[0] + dw as i32 / 2,
+        );
+        let digit_y = (
+            slot.value_center[1] - dh as i32,
+            slot.value_center[1] + dh as i32,
+        );
+        let (label_x, label_y) = sprite_box(&theme, "label/CPULOAD.png", slot.label_center);
+        let (unit_x, unit_y) = sprite_box(&theme, "unit/PERCENT.png", slot.unit_center);
+
+        let empty = render(&asset, &[None]);
+        assert!(opaque_in(&empty, label_x, label_y) > 0);
+        assert!(opaque_in(&empty, unit_x, unit_y) > 0);
+        assert_eq!(opaque_in(&empty, digit_x, digit_y), 0);
+
+        let with_value = render(&asset, &[Some(58.0)]);
+        assert!(opaque_in(&with_value, digit_x, digit_y) > 0);
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
+    fn long_values_stay_on_canvas() {
+        let theme = themes_dir().join("3D9tech");
+        let settings = Theme3dSettings {
+            theme: "3D9tech".into(),
+            slots: vec![Theme3dSlotConfig {
+                metric: Some("CPUFAN".into()),
+                source: None,
+                bar_max: None,
+            }],
+        };
+        let asset = Theme3dAsset::load(&theme.join("theme.json"), Some(&settings), &[]).unwrap();
+        let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
+        let slot = &manifest.slots[0];
+        let (unit_x, unit_y) = sprite_box(&theme, "unit/RPM.png", slot.unit_center);
+
+        let fan = render(&asset, &[Some(12000.0)]);
+        assert!(opaque_in(&fan, unit_x, unit_y) > 0);
+        let row = slot.value_center[0];
+        assert!(opaque_in(&fan, (row - 20, row + 20), (0, 2288)) > 0);
+
+        // Wider than the panel: the run starts at a negative y and must be clipped.
+        let huge = render(&asset, &[Some(1.0e11)]);
+        assert!(opaque_in(&huge, (row - 20, row + 20), (0, 40)) > 0);
+    }
+
+    #[test]
+    fn load_reports_missing_video() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("theme.json"), MANIFEST).unwrap();
+        let error = Theme3dAsset::load(&dir.path().join("theme.json"), None, &[]).unwrap_err();
+        assert!(error.to_string().contains("video.h264"), "{error}");
+    }
+
+    fn theme_entry(theme: &str, video: &Path) -> LcdConfig {
+        serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": video, "theme3d": {"theme": theme, "slots": []}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn preparation_plays_the_library_theme_wherever_the_video_lives() {
+        let library = tempfile::tempdir().unwrap();
+        let theme = library.path().join("3D9tech");
+        std::fs::create_dir(&theme).unwrap();
+        std::fs::write(
+            theme.join("theme.json"),
+            MANIFEST.replace("\"id\":\"t\"", "\"id\":\"3D9tech\""),
+        )
+        .unwrap();
+        std::fs::write(theme.join("video.h264"), b"").unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let copy = copies.path().join("managed-copy.mp4");
+        std::fs::write(&copy, b"").unwrap();
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let prepare = |cfg: &LcdConfig, screen: &ScreenInfo| {
+            crate::prepare_theme3d_asset(cfg, library.path(), screen, &[], false)
+        };
+
+        match prepare(&theme_entry("3D9tech", &copy), &curve).unwrap() {
+            crate::MediaAssetKind::Theme3d { asset } => {
+                assert_eq!(asset.video_path(), theme.join("video.h264"))
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let missing = prepare(&theme_entry("3D1Wave", &copy), &curve)
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("3D1Wave"), "{missing}");
+        assert!(
+            missing.contains(&library.path().display().to_string()),
+            "{missing}"
+        );
+
+        let jpeg = ScreenInfo {
+            h264: false,
+            ..curve
+        };
+        let error = prepare(&theme_entry("3D9tech", &copy), &jpeg)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("need H.264 streaming"), "{error}");
+
+        let error = prepare(&theme_entry("3D9tech", &copy), &ScreenInfo::WIRELESS_LCD)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HydroShift II OLED Curve"), "{error}");
+    }
+
+    #[test]
+    fn plain_media_preparation_refuses_3d_theme_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mp4");
+        std::fs::write(&video, b"").unwrap();
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let cfg = theme_entry("3D9tech", &video);
+        let result = crate::prepare_media_asset(&cfg, 30.0, &curve, true, &[], &[], false);
+        assert!(
+            matches!(result, Err(MediaError::InvalidConfig(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
+    fn non_finite_readings_count_as_missing() {
+        let theme_json = themes_dir().join("3D9tech/theme.json");
+        let reading = |value: f32| {
+            let settings = Theme3dSettings {
+                theme: "3D9tech".into(),
+                slots: vec![Theme3dSlotConfig {
+                    metric: None,
+                    source: Some(lianli_shared::media::SensorSourceConfig::Constant { value }),
+                    bar_max: None,
+                }],
+            };
+            Theme3dAsset::load(&theme_json, Some(&settings), &[])
+                .unwrap()
+                .read_values()
+        };
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reading(value), vec![None], "{value}");
+        }
+        assert_eq!(reading(58.0), vec![Some(58.0)]);
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
+    fn only_themes_with_slots_have_an_overlay() {
+        let themes = themes_dir();
+        let load =
+            |id: &str| Theme3dAsset::load(&themes.join(id).join("theme.json"), None, &[]).unwrap();
+        assert!(!load("3D13").has_overlay());
+        assert!(load("3D9tech").has_overlay());
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
+    fn bar_fill_tracks_value() {
+        let theme = themes_dir().join("3D12robotic");
+        let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
+        let bar = manifest.slots[0].bar.clone().unwrap();
+        let [x, y, w, h] = bar.rect;
+        let asset = Theme3dAsset::load(&theme.join("theme.json"), None, &[]).unwrap();
+        let overlay = render(&asset, &[Some(50.0)]);
+
+        let row_filled =
+            |row: i32| (x..x + w).all(|col| overlay.get_pixel(col as u32, row as u32)[3] == 255);
+        let half = y + h / 2;
+        assert!((y..half - 2).all(row_filled), "bar must fill from rect.y");
+        assert_eq!(opaque_in(&overlay, (x, x + w), (half + 2, y + h)), 0);
+        let top = overlay.get_pixel(x as u32, y as u32);
+        assert_eq!([top[0], top[1], top[2]], bar.from);
+
+        let full = render(&asset, &[Some(100.0)]);
+        let bottom = full.get_pixel(x as u32, (y + h - 1) as u32);
+        assert_eq!(
+            [bottom[0], bottom[1], bottom[2], bottom[3]],
+            [bar.to[0], bar.to[1], bar.to[2], 255]
+        );
+    }
+
+    fn asset_with_lookups(lookups: Vec<Option<SensorLookup>>, prepared: Instant) -> Theme3dAsset {
+        let layout: Theme3dSlotLayout = serde_json::from_value(serde_json::json!({
+            "metric": "CPUTEMP", "label_center": [0, 0], "value_center": [0, 0], "unit_center": [0, 0]
+        }))
+        .unwrap();
+        let slots = lookups
+            .iter()
+            .map(|_| Slot {
+                metric: layout.metric.clone(),
+                unit: Theme3dUnit::Celsius,
+                layout: layout.clone(),
+                bar_max: None,
+                label: RgbaImage::new(1, 1),
+                units: Vec::new(),
+            })
+            .collect();
+        let slot_sensors = lookups
+            .into_iter()
+            .map(|lookup| SlotSensor::new(lookup, &[], prepared))
+            .collect();
+        Theme3dAsset {
+            id: "t".into(),
+            video: PathBuf::new(),
+            fps: 25.0,
+            hide_ranges: Vec::new(),
+            slots,
+            digits: None,
+            sensors: Mutex::new(Sensors {
+                list: SensorList::new(&[]),
+                slots: slot_sensors,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_sensor_missing_at_preparation_is_looked_up_again_every_two_seconds() {
+        let prepared = Instant::now();
+        // An empty sensor list has no CPU temperature; the second slot has nothing to look up.
+        let asset = asset_with_lookups(
+            vec![Some(SensorLookup::Category(SensorCategory::CpuTemp)), None],
+            prepared,
+        );
+        let attempts = std::cell::Cell::new(0);
+        let read = |millis: u64, available: bool| {
+            asset.read_values_at(prepared + Duration::from_millis(millis), |_, lookup| {
+                assert!(matches!(
+                    lookup,
+                    SensorLookup::Category(SensorCategory::CpuTemp)
+                ));
+                attempts.set(attempts.get() + 1);
+                available.then_some(ResolvedSensor::Constant(42.0))
+            })
+        };
+
+        assert_eq!(read(1_000, false), vec![None, None]);
+        assert_eq!(attempts.get(), 0);
+        assert_eq!(read(2_000, false), vec![None, None]);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(read(3_000, true), vec![None, None]);
+        assert_eq!(read(3_900, true), vec![None, None]);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(read(4_000, true), vec![Some(42.0), None]);
+        assert_eq!(read(10_000, true), vec![Some(42.0), None]);
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn a_picked_sensor_is_looked_up_as_picked_and_automatic_by_category() {
+        let picked = Theme3dSlotConfig {
+            metric: None,
+            source: Some(SensorSourceConfig::Constant { value: 1.0 }),
+            bar_max: None,
+        };
+        assert!(matches!(
+            SensorLookup::for_slot(Some(&picked), "CPUTEMP"),
+            Some(SensorLookup::Source(SensorSourceConfig::Constant { .. }))
+        ));
+        let automatic = Theme3dSlotConfig {
+            source: None,
+            ..picked
+        };
+        assert!(matches!(
+            SensorLookup::for_slot(Some(&automatic), "DOWNDSPEED"),
+            Some(SensorLookup::Category(SensorCategory::NetworkRx))
+        ));
+        assert!(matches!(
+            SensorLookup::for_slot(None, "CPUTEMP"),
+            Some(SensorLookup::Category(SensorCategory::CpuTemp))
+        ));
+        assert!(SensorLookup::for_slot(Some(&automatic), "CPUFAN").is_none());
+    }
+
+    #[test]
+    fn sensors_are_listed_again_only_when_devices_change() {
+        let mut list = SensorList::new(&[]);
+        let relists = std::cell::Cell::new(0);
+        let devices = |names: &[&str]| vec![names.iter().map(OsString::from).collect::<Vec<_>>()];
+        let relist = |_: &[SensorInfo]| {
+            relists.set(relists.get() + 1);
+            Vec::new()
+        };
+        list.refresh_with(devices(&["hwmon0"]), relist);
+        list.refresh_with(devices(&["hwmon0"]), relist);
+        assert_eq!(relists.get(), 1);
+        list.refresh_with(devices(&["hwmon0", "hwmon1"]), relist);
+        assert_eq!(relists.get(), 2);
+    }
+
+    fn gpu_sensor(source: SensorSource) -> SensorInfo {
+        SensorInfo {
+            source,
+            sensor_name: None,
+            display_name: None,
+            divider: 1,
+            unit: lianli_shared::sensors::Unit::PERCENT,
+            current_value: Some(50.0),
+        }
+    }
+
+    #[test]
+    fn an_nvidia_gpu_added_after_preparation_is_listed_off_the_worker_and_picked_first() {
+        use lianli_shared::sensors::NvidiaMetric;
+        let nvidia = |metric| {
+            gpu_sensor(SensorSource::NvidiaGpu {
+                gpu_index: 0,
+                metric,
+            })
+        };
+        // The AMD GPU stands for a sensor found by listing hwmon and DRM again.
+        let mut list = SensorList::new(&[gpu_sensor(SensorSource::AmdGpuUsage { card_index: 1 })]);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut receiver = Some(receiver);
+        let starts = std::cell::Cell::new(0);
+        let mut start = || {
+            starts.set(starts.get() + 1);
+            receiver.take()
+        };
+        let prepared = Instant::now();
+        let at = |seconds| prepared + Duration::from_secs(seconds);
+
+        assert!(!list.refresh_nvidia(at(2), || false, &mut start));
+        assert_eq!(starts.get(), 0);
+        assert!(list.refresh_nvidia(at(4), || true, &mut start));
+        assert!(list.refresh_nvidia(at(6), || true, &mut start));
+        assert_eq!(starts.get(), 1);
+
+        sender
+            .send(vec![
+                nvidia(NvidiaMetric::Usage),
+                nvidia(NvidiaMetric::ClockCore),
+            ])
+            .unwrap();
+        assert!(!list.refresh_nvidia(at(8), || true, &mut start));
+        let pick = |category| SensorLookup::Category(category).resolve(&list.sensors);
+        let usage = pick(SensorCategory::GpuUsage);
+        assert!(
+            matches!(
+                usage,
+                Some(ResolvedSensor::NvidiaGpu {
+                    index: 0,
+                    metric: NvidiaMetric::Usage
+                })
+            ),
+            "{usage:?}"
+        );
+        assert!(matches!(
+            pick(SensorCategory::GpuClockCore),
+            Some(ResolvedSensor::NvidiaGpu {
+                metric: NvidiaMetric::ClockCore,
+                ..
+            })
+        ));
+        assert!(!list.refresh_nvidia(at(100), || true, &mut start));
+        assert_eq!(starts.get(), 1);
+    }
+
+    #[test]
+    fn nvidia_listings_that_find_no_gpu_wait_twice_as_long_each_time() {
+        let mut list = SensorList::new(&[]);
+        let starts = std::cell::Cell::new(0);
+        let start = || {
+            starts.set(starts.get() + 1);
+            let (sender, receiver) = mpsc::sync_channel(1);
+            sender.send(Vec::new()).unwrap();
+            Some(receiver)
+        };
+        let prepared = Instant::now();
+        let mut started_at = Vec::new();
+        for second in 0..=200 {
+            let before = starts.get();
+            list.refresh_nvidia(prepared + Duration::from_secs(second), || true, start);
+            if starts.get() > before {
+                started_at.push(second);
+            }
+        }
+        assert_eq!(started_at, [0, 2, 6, 14, 30, 62, 126, 190]);
+    }
+
+    fn rate_sensor(source: SensorSource) -> SensorInfo {
+        SensorInfo {
+            source,
+            sensor_name: None,
+            display_name: None,
+            divider: 1_000_000,
+            unit: lianli_shared::sensors::Unit::MBps,
+            current_value: Some(0.0),
+        }
+    }
+
+    fn device_names(names: &[&str]) -> Vec<Vec<OsString>> {
+        vec![names.iter().map(OsString::from).collect()]
+    }
+
+    #[test]
+    fn a_picked_rate_sensor_on_an_interface_added_later_reads_with_its_listed_divider() {
+        let wlan1 = rate_sensor(SensorSource::NetworkRate {
+            iface: "wlan1".into(),
+            direction: lianli_shared::sensors::NetDirection::Rx,
+        });
+        let picked = SensorSourceConfig::NetworkRx {
+            iface: "wlan1".into(),
+        };
+        let prepared = Instant::now();
+        let at = |seconds| prepared + Duration::from_secs(seconds);
+        // Preparation listed no wlan1, so the divider is not known yet.
+        let mut slot = SlotSensor::new(Some(SensorLookup::Source(picked)), &[], prepared);
+        let mut list = SensorList::new(&[]);
+        let mut retry = |seconds, devices: Vec<Vec<OsString>>, listed: Vec<SensorInfo>| {
+            slot.current(at(seconds), |lookup| {
+                list.resolve_with(lookup, at(seconds), || devices, |_| listed)
+            })
+        };
+
+        let before = retry(2, device_names(&["lo"]), Vec::new());
+        assert!(before.is_none(), "{before:?}");
+        let found = retry(4, device_names(&["lo", "wlan1"]), vec![wlan1]);
+        assert!(
+            matches!(
+                found,
+                Some(ResolvedSensor::NetworkRate {
+                    divider: 1_000_000,
+                    ..
+                })
+            ),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_picked_rate_sensor_lists_sensors_again_only_when_devices_change() {
+        let picked = SensorLookup::Source(SensorSourceConfig::DiskRead {
+            device: "sdz".into(),
+        });
+        let mut list = SensorList::new(&[]);
+        let relists = std::cell::Cell::new(0);
+        let now = Instant::now();
+        let mut resolve = |names: &[&str]| {
+            let devices = device_names(names);
+            list.resolve_with(
+                &picked,
+                now,
+                || devices,
+                |_| {
+                    relists.set(relists.get() + 1);
+                    Vec::new()
+                },
+            )
+        };
+
+        resolve(&["sda"]);
+        resolve(&["sda"]);
+        assert_eq!(relists.get(), 1);
+        resolve(&["sda", "sdb"]);
+        assert_eq!(relists.get(), 2);
+    }
+
+    #[test]
+    fn relisting_replaces_the_disks_from_preparation() {
+        use lianli_shared::sensors::{DiskDirection, NvidiaMetric};
+        let disk = |device: &str| SensorSource::DiskRate {
+            device: device.into(),
+            direction: DiskDirection::Read,
+        };
+        // NVIDIA GPUs are not listed again, so their entries stay.
+        let nvidia = SensorSource::NvidiaGpu {
+            gpu_index: 0,
+            metric: NvidiaMetric::Usage,
+        };
+        let prepared = [
+            gpu_sensor(nvidia.clone()),
+            rate_sensor(disk("sda")),
+            rate_sensor(disk("sdb")),
+        ];
+        let relisted = relist_with(&prepared, || {
+            vec![rate_sensor(disk("sda")), rate_sensor(disk("sdc"))]
+        });
+        let sources: Vec<SensorSource> = relisted.into_iter().map(|sensor| sensor.source).collect();
+        assert_eq!(sources, [nvidia, disk("sda"), disk("sdc")]);
+    }
+
+    #[test]
+    fn the_device_fingerprint_watches_every_listed_disk() {
+        let mut disks = Vec::new();
+        net_disk::enumerate_disk(&mut disks);
+        let fingerprint = sensor_devices();
+        for disk in disks {
+            let SensorSource::DiskRate { device, .. } = disk.source else {
+                panic!("{:?}", disk.source);
+            };
+            let device = OsString::from(device);
+            assert!(
+                fingerprint.iter().any(|names| names.contains(&device)),
+                "{device:?} is not watched"
+            );
+        }
+    }
+}
