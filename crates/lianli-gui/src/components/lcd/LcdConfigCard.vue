@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import { backendText, invoke } from "@/utils/backendText";
 import { FolderOpen, Info, Pause, Play, Sparkles, Trash2 } from "lucide-vue-next";
-import type { DeviceInfo, LcdConfig, MediaFraming, MediaType, SensorDescriptor } from "@/types";
+import type { DeviceInfo, LcdConfig, MediaFraming, SensorDescriptor } from "@/types";
 import { clampFraming, defaultFraming, isDefaultFraming, MAX_ZOOM, panBy, previewPlacement } from "@/utils/mediaFraming";
 import { useConfigStore } from "@/stores/config";
 import { useDevicesStore } from "@/stores/devices";
@@ -18,7 +18,9 @@ import EditableName from "@/components/common/EditableName.vue";
 import { brightnessError } from "@/utils/brightnessControl";
 import { matchesMediaFile, pickMediaFile } from "@/utils/mediaPicker";
 import { h264Disabled } from "@/utils/h264";
+import { isTheme3d, type MediaChoice } from "@/utils/theme3dEntry";
 import SensorGaugeEditor from "@/components/lcd/SensorGaugeEditor.vue";
+import Theme3dPanel from "@/components/lcd/Theme3dPanel.vue";
 import ColorPicker from "@/components/rgb/ColorPicker.vue";
 import OrientationPicker from "@/components/common/OrientationPicker.vue";
 import LabeledSlider from "@/components/common/LabeledSlider.vue";
@@ -91,6 +93,10 @@ function onSelectDevice(id: string) {
   config.markDirty();
 }
 
+const supportsTheme3d = computed(() => selectedDevice.value?.family === "HydroShift2OledCurveLcd");
+const theme3d = computed(() => isTheme3d(props.entry));
+const mediaChoice = computed<MediaChoice>(() => (theme3d.value ? "theme3d" : props.entry.type));
+
 const mediaTypeOptions = computed(() => [
   { label: t("lcd.mediaTypes.image"), value: "image" },
   { label: t("lcd.mediaTypes.video"), value: "video" },
@@ -98,14 +104,27 @@ const mediaTypeOptions = computed(() => [
   { label: t("lcd.configCard.mediaTypeOptions.solidColor"), value: "color" },
   { label: t("lcd.configCard.mediaTypeOptions.sensorGauge"), value: "sensor" },
   { label: t("lcd.configCard.mediaTypeOptions.customTemplate"), value: "custom" },
+  ...(supportsTheme3d.value || theme3d.value
+    ? [{ label: t("lcd.mediaTypes.theme3d"), value: "theme3d" }]
+    : []),
 ]);
 
-function onMediaType(v: MediaType) {
-  if (v === props.entry.type) return;
+function onMediaType(v: MediaChoice) {
+  if (v === mediaChoice.value) return;
+  if (v === "theme3d") {
+    props.entry.type = "video";
+    props.entry.path = null;
+    props.entry.theme3d = { theme: "", slots: [] };
+    config.markDirty();
+    return;
+  }
   const pathKind = v === "sensor" ? "image" : v;
-  if ((pathKind === "image" || pathKind === "video" || pathKind === "gif") && props.entry.path && !matchesMediaFile(props.entry.path, pathKind)) {
+  if (theme3d.value) {
+    props.entry.path = null;
+  } else if ((pathKind === "image" || pathKind === "video" || pathKind === "gif") && props.entry.path && !matchesMediaFile(props.entry.path, pathKind)) {
     props.entry.path = null;
   }
+  delete props.entry.theme3d;
   props.entry.type = v;
   if (v === "sensor") ensureSensor();
   config.markDirty();
@@ -124,7 +143,7 @@ async function browsePath() {
   if (type !== "image" && type !== "video" && type !== "gif") return;
   try {
     const selected = await pickMediaFile(type);
-    if (selected && (props.entry.type === type || props.entry.type === "sensor")) {
+    if (selected && !theme3d.value && (props.entry.type === type || props.entry.type === "sensor")) {
       localPath.value = selected;
       commitPath();
     }
@@ -301,7 +320,7 @@ function onPreviewWheel(event: WheelEvent) {
 const showSensorPreview = computed(
   () => props.entry.type === "sensor" && sensorPreviewSupported.value && !!previewSize.value,
 );
-const isFileMedia = computed(() => ["image", "gif", "video"].includes(props.entry.type));
+const isFileMedia = computed(() => ["image", "gif", "video"].includes(props.entry.type) && !theme3d.value);
 const showPreview = computed(
   () => !!previewSize.value && (showSensorPreview.value || isFileMedia.value || props.entry.type === "color"),
 );
@@ -753,9 +772,9 @@ async function handleStopClean() {
       <div class="grid">
       <div class="field">
         <label class="muted">{{ t("lcd.configCard.mediaType") }}</label>
-        <n-select :value="entry.type" :options="mediaTypeOptions" size="small" @update:value="onMediaType" />
+        <n-select :value="mediaChoice" :options="mediaTypeOptions" size="small" @update:value="onMediaType" />
       </div>
-      <div v-if="['video', 'gif'].includes(entry.type)" class="field">
+      <div v-if="['video', 'gif'].includes(entry.type) && !theme3d" class="field">
         <label class="muted">{{ t("lcd.configCard.fps") }}</label>
         <n-input-number :value="entry.fps ?? 30" size="small" :min="1" :max="120" @update:value="onFps" />
       </div>
@@ -768,7 +787,8 @@ async function handleStopClean() {
     <div class="screen-row">
       <div class="field">
         <label class="muted">{{ t("lcd.configCard.orientation") }}</label>
-        <OrientationPicker :model-value="entry.orientation" @update:model-value="onOrientation" />
+        <p v-if="theme3d" class="hint orientation-fixed">{{ t("lcd.theme3d.orientationFixed") }}</p>
+        <OrientationPicker v-else :model-value="entry.orientation" @update:model-value="onOrientation" />
       </div>
       <div class="field brightness">
         <label class="muted">{{ t("lcd.configCard.brightness") }}</label>
@@ -791,7 +811,7 @@ async function handleStopClean() {
 
     <section class="panel">
     <h3 class="panel-title">{{ t("lcd.configCard.contentSection") }}</h3>
-    <div v-if="entry.type !== 'custom'" class="media-layout" :class="{ 'with-preview': showPreview }">
+    <div v-if="entry.type !== 'custom' && !theme3d" class="media-layout" :class="{ 'with-preview': showPreview }">
       <div class="media-settings">
         <div v-if="isFileMedia" class="field">
           <label class="muted">{{ t("lcd.configCard.path") }}</label>
@@ -904,6 +924,13 @@ async function handleStopClean() {
         </div>
       </aside>
     </div>
+
+    <template v-if="theme3d">
+      <n-alert v-if="h264Disabled(config.config, selectedDevice)" type="warning">
+        {{ t("lcd.theme3d.needsH264", { setting: t("devices.card.useH264") }) }}
+      </n-alert>
+      <Theme3dPanel :entry="entry" />
+    </template>
 
     <!-- Custom template -->
     <template v-if="entry.type === 'custom'">
@@ -1063,6 +1090,10 @@ async function handleStopClean() {
 .screen-row .brightness {
   flex: 1;
   min-width: 180px;
+}
+.orientation-fixed {
+  margin: 0;
+  max-width: 260px;
 }
 .media-layout {
   display: grid;

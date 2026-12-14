@@ -2,6 +2,7 @@ import type en from "../../en/backend/status";
 
 const messages: typeof en = {
   media: {
+    themeVideoOnly: "Falta el tema 3D en la biblioteca de este servicio. El video se reproduce sin indicadores. Importa el tema para este servicio y vuelve a intentarlo.",
     preparationStopped:
       "La preparación del contenido se detuvo sin producir un resultado. Guarda de nuevo para reintentar.",
     initializationFailed:

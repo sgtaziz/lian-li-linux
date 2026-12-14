@@ -21,4 +21,5 @@ pub mod session;
 pub mod startup_image;
 pub mod systeminfo;
 pub mod template;
+pub mod theme3d;
 pub mod ui_message;

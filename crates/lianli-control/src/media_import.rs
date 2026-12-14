@@ -701,6 +701,48 @@ mod tests {
     }
 
     #[test]
+    fn a_3d_theme_entry_copies_its_video_and_keeps_the_theme() {
+        let root = tempfile::tempdir().unwrap();
+        let theme = root.path().join("3d-themes/3D9tech");
+        fs::create_dir_all(&theme).unwrap();
+        for file in ["theme.json", "video.h264", "video.mp4"] {
+            fs::write(theme.join(file), file).unwrap();
+        }
+        let lcd = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": theme.join("video.mp4"),
+            "theme3d": {"theme": "3D9tech", "slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
+        }))
+        .unwrap();
+        let control = CopyControl::new(Duration::from_secs(3));
+        let prepared = prepare_selection(
+            vec![lcd],
+            vec![],
+            root.path(),
+            Path::new("/managed/import"),
+            &control,
+        )
+        .unwrap();
+        assert_eq!(prepared.media.unique_files(), 1);
+        let validated = prepared
+            .validate_with(&control, |dependencies| {
+                ensure!(
+                    !dependencies.is_empty()
+                        && dependencies.iter().all(|dependency| dependency.kind
+                            == media_dependencies::AssetKind::Video
+                            && fs::read(&dependency.path).unwrap() == b"video.mp4"),
+                    "Validation must read the staged video"
+                );
+                Ok(())
+            })
+            .unwrap();
+        let lcd = &validated.selection().lcds[0];
+        assert!(lcd.path.as_ref().unwrap().starts_with("/managed/import"));
+        let settings = lcd.theme3d_settings().unwrap();
+        assert_eq!(settings.theme, "3D9tech");
+        assert_eq!(settings.slots[0].metric.as_deref(), Some("CPUTEMP"));
+    }
+
+    #[test]
     fn rejected_or_cancelled_selections_do_not_leave_staged_copies() {
         let root = tempfile::tempdir().unwrap();
         let lcd: LcdConfig =

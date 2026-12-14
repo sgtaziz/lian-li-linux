@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { Plus, Image, Film, Palette, Gauge, GripVertical, LayoutTemplate, MonitorOff } from "lucide-vue-next";
-import type { LcdConfig, MediaType } from "@/types";
+import { Plus, Image, Film, Palette, Gauge, Box, GripVertical, LayoutTemplate, MonitorOff } from "lucide-vue-next";
+import type { LcdConfig } from "@/types";
 import { useConfigStore } from "@/stores/config";
 import { useDevicesStore } from "@/stores/devices";
 import { useLcdScreensStore } from "@/stores/lcdScreens";
 import { useDeviceNamesStore } from "@/stores/deviceNames";
 import { lcdEntryKey, orderedLcdIndices, resolveLcdDevice } from "@/utils/lcdSelection";
+import { isTheme3d, type MediaChoice } from "@/utils/theme3dEntry";
 import { useTranslate, type MessageKey } from "@/i18n";
 import LcdConfigCard from "@/components/lcd/LcdConfigCard.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -41,19 +42,20 @@ const selectedRaw = ref(ordered.value[0] ?? 0);
 const selected = computed(() => Math.min(selectedRaw.value, Math.max(0, entries.value.length - 1)));
 const current = computed(() => entries.value[selected.value]);
 
-const MEDIA_META: Record<MediaType, { label: MessageKey; icon: typeof Image }> = {
+const MEDIA_META: Record<MediaChoice, { label: MessageKey; icon: typeof Image }> = {
   image: { label: "lcd.mediaTypes.image", icon: Image },
   video: { label: "lcd.mediaTypes.video", icon: Film },
   gif: { label: "lcd.mediaTypes.gif", icon: Film },
   color: { label: "lcd.mediaTypes.color", icon: Palette },
   sensor: { label: "lcd.mediaTypes.sensor", icon: Gauge },
   custom: { label: "lcd.mediaTypes.custom", icon: LayoutTemplate },
+  theme3d: { label: "lcd.mediaTypes.theme3d", icon: Box },
   doublegauge: { label: "lcd.mediaTypes.legacy", icon: Gauge },
   cooler: { label: "lcd.mediaTypes.legacy", icon: Gauge },
 };
 
 function mediaMeta(entry: LcdConfig) {
-  const meta = MEDIA_META[entry.type];
+  const meta = MEDIA_META[isTheme3d(entry) ? "theme3d" : entry.type];
   return meta ? { label: t(meta.label), icon: meta.icon } : { label: entry.type, icon: Image };
 }
 
@@ -123,6 +125,7 @@ const addOptions = computed(() => {
 });
 
 function summary(entry: LcdConfig): string {
+  if (isTheme3d(entry)) return entry.theme3d.theme || t("lcd.page.noTheme3d");
   switch (entry.type) {
     case "sensor":
       return entry.sensor ? `${entry.sensor.label} ${entry.sensor.unit}`.trim() : "";

@@ -333,6 +333,39 @@ export interface LcdConfig {
   aio_512_frame?: boolean | null;
   brightness?: number | null;
   framing?: MediaFraming;
+  theme3d?: Theme3dSettings | null;
+}
+
+export interface Theme3dSlotConfig {
+  metric: string | null;
+  source: SensorSourceConfig | null;
+  bar_max: number | null;
+}
+
+export interface Theme3dSettings {
+  theme: string;
+  slots: Theme3dSlotConfig[];
+}
+
+export interface Theme3dSlotSummary {
+  metric: string;
+  has_bar: boolean;
+}
+
+export interface Theme3dSummary {
+  theme_json: string;
+  id: string;
+  name: string;
+  labels: string[];
+  slots: Theme3dSlotSummary[];
+  video_mp4: string;
+  preview_jpeg_base64: string;
+}
+
+export interface Theme3dLibrary {
+  folder: string;
+  can_import: boolean;
+  themes: Theme3dSummary[];
 }
 
 export type MediaFit = "stretch" | "contain" | "cover";

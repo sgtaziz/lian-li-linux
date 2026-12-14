@@ -21,12 +21,14 @@ mod base;
 mod core;
 mod h2_lcd;
 mod hs2_oled;
+mod overlay;
 mod playback;
 mod ring;
 mod slv3;
 mod trait_;
 
 pub use self::core::{lost_lcd_handle, LcdLink, PendingCmd, SharedTransport};
+pub use self::overlay::{hide_frames_params, OverlayPusher};
 pub use self::playback::{LcdRediscoveryRequired, LcdTransferInterrupted};
 use self::trait_::BoxedWinUsbLcd;
 

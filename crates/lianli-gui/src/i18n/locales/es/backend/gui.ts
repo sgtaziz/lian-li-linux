@@ -9,6 +9,9 @@ const messages: typeof en = {
     unreported:
       "Los cambios están deshabilitados: este daemon no puede informar su compatibilidad. Actualiza ambas aplicaciones y reinicia correctamente el daemon seleccionado.",
   },
+  themeImport: {
+    failed: "No se pudieron importar los temas 3D. {error}",
+  },
   ipc: {
     connectFailed: "no se puede conectar con el daemon en {path}: {error}",
     responseFailed:

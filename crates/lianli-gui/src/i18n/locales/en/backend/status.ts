@@ -1,5 +1,6 @@
 export default {
   media: {
+    themeVideoOnly: "The 3D theme is missing from this service’s library. Playing the video without overlays. Import the theme for this service, then retry.",
     preparationStopped: "Media preparation stopped before producing a result. Save again to retry.",
     initializationFailed: "LCD initialization failed: {error}. Restart the daemon to retry initialization.",
     attachmentFailed: "Media attachment failed: {error}",

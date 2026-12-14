@@ -216,6 +216,7 @@ pub enum IpcRequest {
     },
     ListPwmHeaders,
     GetLcdTemplates,
+    List3dThemes,
     SetLcdTemplates {
         #[serde(deserialize_with = "crate::serde_limits::templates")]
         templates: Vec<LcdTemplate>,
@@ -349,6 +350,7 @@ impl IpcRequest {
             | Self::SuggestSensorSources { .. }
             | Self::ListPwmHeaders
             | Self::GetLcdTemplates
+            | Self::List3dThemes
             | Self::RenderTemplatePreview { .. }
             | Self::RenderSensorPreview { .. }
             | Self::RenderRgbPreview { .. }

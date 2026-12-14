@@ -35,6 +35,7 @@ mod streaming;
 mod subsystems;
 pub(crate) mod suspend;
 mod sync;
+mod theme3d_source;
 mod usb_rescan;
 mod wired_identity;
 mod wireless_rebind;

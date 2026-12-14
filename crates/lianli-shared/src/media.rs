@@ -1,6 +1,37 @@
 use crate::template::ImageFit;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Check the opened descriptor because a prepared file can be replaced
+/// before the streaming worker picks it up. A FIFO must not block shutdown.
+pub fn open_regular_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Expected a regular media file",
+        ));
+    }
+    Ok(file)
+}
+
+const LGBL_KEY: &[u8; 8] = b"lgbm9lgb";
+
+pub fn decrypt_lgbl(input: &[u8]) -> Vec<u8> {
+    input
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| b ^ LGBL_KEY[i % 8])
+        .collect()
+}
+
+pub fn is_lgbl(data: &[u8]) -> bool {
+    data.len() >= 4 && &data[..4] == b"lgbl"
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

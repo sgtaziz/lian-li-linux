@@ -249,8 +249,12 @@ impl PacketBuilder {
         self.build_winusb(CMD_CLEAR_PNG, &params)
     }
 
+    pub fn hide_show_frames_header_winusb(&mut self, params: &[u8; 32]) -> Vec<u8> {
+        self.build_winusb(CMD_HIDE_SHOW_FRAMES, params)
+    }
+
     pub fn hide_show_frames_none_header_winusb(&mut self) -> Vec<u8> {
-        self.build_winusb(CMD_HIDE_SHOW_FRAMES, &[0u8; 32])
+        self.hide_show_frames_header_winusb(&[0u8; 32])
     }
 
     pub fn get_h264_block_header_winusb(&mut self) -> Vec<u8> {
@@ -347,19 +351,7 @@ impl Default for PacketBuilder {
     }
 }
 
-const LGBL_KEY: &[u8; 8] = b"lgbm9lgb";
-
-pub fn decrypt_lgbl(input: &[u8]) -> Vec<u8> {
-    input
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| b ^ LGBL_KEY[i % 8])
-        .collect()
-}
-
-pub fn is_lgbl(data: &[u8]) -> bool {
-    data.len() >= 4 && &data[..4] == b"lgbl"
-}
+pub use lianli_shared::media::{decrypt_lgbl, is_lgbl};
 
 #[cfg(test)]
 mod tests {
