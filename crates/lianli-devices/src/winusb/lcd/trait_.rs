@@ -26,6 +26,20 @@ pub(crate) trait WinUsbLcd: Send + Sync {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()>;
+    fn stream_curve_theme(
+        &mut self,
+        path: &Path,
+        looping: bool,
+        stop: &AtomicBool,
+        fps: f32,
+        hide_ranges: &[[u32; 2]],
+    ) -> Result<()> {
+        anyhow::ensure!(
+            hide_ranges.is_empty(),
+            "Hide ranges require a Curve display"
+        );
+        self.stream_h264(path, looping, stop, fps)
+    }
     fn stream_h264_reader(
         &mut self,
         reader: &mut dyn std::io::Read,

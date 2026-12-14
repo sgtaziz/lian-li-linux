@@ -572,6 +572,7 @@ pub struct Theme3dAsset {
     id: String,
     video: PathBuf,
     fps: f32,
+    hide_ranges: Vec<[u32; 2]>,
     transcode: Option<(
         crate::TemporaryMedia,
         lianli_shared::ipc::MediaEncoderStatus,
@@ -602,6 +603,22 @@ impl std::fmt::Debug for Theme3dAsset {
             )
             .finish()
     }
+}
+
+fn retime_hide_range([start, end]: [u32; 2], source_fps: f32, fps: f32) -> Option<[u32; 2]> {
+    use ffmpeg_next::{Rational, Rescale};
+
+    // Match the decimal -r passed to FFmpeg. Direct f32 widening changes
+    // which frame wins a half-frame tie at fractional source rates.
+    crate::video::ensure_ffmpeg_initialized();
+    let source = Rational::from(source_fps.to_string().parse::<f64>().ok()?).invert();
+    let output = Rational(1, fps as i32);
+    // The FFmpeg fps filter rounds each input timestamp to the nearest output
+    // frame. Map the boundary after the inclusive end before subtracting one.
+    let first = u32::try_from(start.rescale(source, output)).ok()?;
+    let after = (i64::from(end) + 1).rescale(source, output);
+    let last = u32::try_from(after.checked_sub(1)?).ok()?;
+    (first <= last && last != 0).then_some([first, last])
 }
 
 impl Theme3dAsset {
@@ -656,10 +673,14 @@ impl Theme3dAsset {
         } else {
             Some(DigitSprites::load(&sprites)?)
         };
+        let mut hide_ranges = manifest.hide_ranges;
+        // The all-zero pair is padding and cannot select the first frame alone.
+        hide_ranges.retain(|pair| !slots.is_empty() && *pair != [0, 0]);
         Ok(Self {
             id: manifest.id,
             video,
             fps: manifest.fps,
+            hide_ranges,
             transcode: None,
             slots,
             digits,
@@ -697,6 +718,11 @@ impl Theme3dAsset {
         )?;
         self.transcode = Some((temp, encoder));
         self.video = path;
+        self.hide_ranges = self
+            .hide_ranges
+            .iter()
+            .filter_map(|&range| retime_hide_range(range, self.fps, fps))
+            .collect();
         self.fps = fps;
         Ok(())
     }
@@ -707,6 +733,10 @@ impl Theme3dAsset {
 
     pub fn fps(&self) -> f32 {
         self.fps
+    }
+
+    pub fn hide_ranges(&self) -> &[[u32; 2]] {
+        &self.hide_ranges
     }
 
     pub fn has_overlay(&self) -> bool {
@@ -1058,11 +1088,30 @@ mod tests {
     }
 
     #[test]
+    fn retiming_skips_dropped_frames_and_handles_the_last_possible_index() {
+        let at_15 = |range| retime_hide_range(range, 25.0, 15.0);
+        assert_eq!(at_15([150, 308]), Some([90, 184]));
+        assert_eq!(at_15([455, 569]), Some([273, 341]));
+        assert_eq!(at_15([1, 1]), None);
+        assert_eq!(at_15([2, 2]), Some([1, 1]));
+        assert_eq!(at_15([0, 1]), None);
+        assert_eq!(retime_hide_range([63, 63], 25.6, 15.0), Some([37, 37]));
+        assert_eq!(retime_hide_range([0, 0], 25.0, 1.0), None);
+        assert_eq!(
+            retime_hide_range([3, u32::MAX], 30.0, 15.0),
+            Some([2, u32::MAX / 2])
+        );
+    }
+
+    #[test]
     fn lower_fps_caps_retime_the_stream_and_retain_it_until_the_asset_is_dropped() {
         let library = tempfile::tempdir().unwrap();
         let theme = library.path().join("t");
         std::fs::create_dir(&theme).unwrap();
-        std::fs::write(theme.join("theme.json"), MANIFEST).unwrap();
+        let path = theme.join("theme.json");
+        let mut manifest: Theme3dManifest = serde_json::from_str(MANIFEST).unwrap();
+        manifest.hide_ranges = vec![[0, 0], [1, 1], [2, 4], [150, 308]];
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let raw = theme.join("video.h264");
         let managed = theme.join("video.mp4");
         std::fs::write(&managed, b"unused managed copy").unwrap();
@@ -1087,20 +1136,46 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        let slotless = Theme3dAsset::load_with_sensors(&path, None, || {
+            panic!("slotless theme probed sensors")
+        })
+        .unwrap();
+        assert!(slotless.hide_ranges().is_empty());
+
+        let sprites = theme.join("sprites");
+        let sprite = RgbaImage::new(1, 1);
+        for folder in ["label", "unit", "digits3", "digits4"] {
+            std::fs::create_dir_all(sprites.join(folder)).unwrap();
+        }
+        sprite.save(sprites.join("label/CPULOAD.png")).unwrap();
+        sprite.save(sprites.join("unit/PERCENT.png")).unwrap();
+        for folder in ["digits3", "digits4"] {
+            for glyph in DIGIT_GLYPHS {
+                sprite
+                    .save(sprites.join(folder).join(format!("{glyph}.png")))
+                    .unwrap();
+            }
+        }
+        manifest.slots.push(Theme3dSlotLayout {
+            metric: "CPULOAD".into(),
+            label_center: [0, 0],
+            value_center: [0, 0],
+            unit_center: [0, 0],
+            bar: None,
+        });
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let native = Theme3dAsset::load(&path, None, &[]).unwrap();
+        assert_eq!(native.hide_ranges(), &[[1, 1], [2, 4], [150, 308]]);
         let cfg = theme_entry("t", &managed);
         let curve = lianli_shared::screen::ScreenInfo::HYDROSHIFT2_OLED_CURVE;
-        let crate::MediaAssetKind::Theme3d { asset } = crate::prepare_theme3d_asset(
-            &cfg,
-            library.path(),
-            &curve,
-            15.0,
-            || panic!("slotless theme probed sensors"),
-            false,
-        )
-        .unwrap() else {
+        let crate::MediaAssetKind::Theme3d { asset } =
+            crate::prepare_theme3d_asset(&cfg, library.path(), &curve, 15.0, || &[], false)
+                .unwrap()
+        else {
             panic!("lost native theme")
         };
         assert_eq!(asset.fps(), 15.0);
+        assert_eq!(asset.hide_ranges(), &[[1, 2], [90, 184]]);
         assert!(asset.encoder_status().is_some());
         let encoded = asset.video_path().to_owned();
         assert_ne!(encoded, raw);
@@ -1221,6 +1296,7 @@ mod tests {
             id: "t".into(),
             video: PathBuf::new(),
             fps: 25.0,
+            hide_ranges: Vec::new(),
             transcode: None,
             slots,
             digits: None,

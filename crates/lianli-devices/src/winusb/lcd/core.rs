@@ -750,6 +750,23 @@ fn is_overlay_ack(reply: &[u8]) -> bool {
     matches!(reply.first(), Some(&CMD_PUSH_PNG | &CMD_FRAME_RATE))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum H264Playback<'a> {
+    Once,
+    Continuous,
+    CurveTheme(&'a [[u32; 2]]),
+}
+
+impl From<bool> for H264Playback<'_> {
+    fn from(looping: bool) -> Self {
+        if looping {
+            Self::Continuous
+        } else {
+            Self::Once
+        }
+    }
+}
+
 pub(crate) struct WinUsbLcdCore<B = RusbBulk> {
     pub(crate) h264_transferred: Option<Arc<AtomicBool>>,
     transport: Arc<LcdLink<B>>,
@@ -1816,6 +1833,17 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         self.transport.set_streaming(true);
     }
 
+    fn apply_hide_ranges(&mut self, playback: H264Playback<'_>, stop: &AtomicBool) -> Result<()> {
+        if let H264Playback::CurveTheme(ranges) = playback {
+            if stop.load(Ordering::Acquire) || lianli_transport::usb::shutting_down() {
+                return Ok(());
+            }
+            let command = self.builder.hide_show_frames_header_winusb(ranges)?;
+            self.send_command_checked(command, "SetHideShowFrames")?;
+        }
+        Ok(())
+    }
+
     /// Mark the end of a stream and flush the play-safe commands the control
     /// channel queued while it ran. After an error the queue is dropped
     /// rather than hammering a device that just stopped answering.
@@ -1825,11 +1853,28 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     /// feed does not idle the panel, and a PushRgbData sent here wedged
     /// the MCU twice on 2026-09-06, once straight after the feed stopped
     /// and once after an acknowledged StopPlay.
-    fn stream_end(&mut self, clean: bool, stop_playback: bool) -> Result<()> {
+    fn stream_end(
+        &mut self,
+        clean: bool,
+        playback: H264Playback<'_>,
+        stop: &AtomicBool,
+    ) -> Result<()> {
         self.stream_fps = None;
         self.initialized = false;
-        let stopped = if stop_playback {
-            lianli_transport::usb::with_teardown_io(Duration::from_secs(3), || self.stop_playback())
+        // Finite uploads can finish before the panel presents their buffered frames.
+        let stopped = if !matches!(playback, H264Playback::Once)
+            || stop.load(Ordering::Acquire)
+            || lianli_transport::usb::shutting_down()
+            || !clean
+        {
+            lianli_transport::usb::with_teardown_io(Duration::from_secs(3), || -> Result<()> {
+                self.stop_playback()?;
+                if matches!(playback, H264Playback::CurveTheme(_)) {
+                    let clear = self.builder.hide_show_frames_none_header_winusb();
+                    self.send_command_checked(clear, "SetHideShowFramesNone")?;
+                }
+                Ok(())
+            })
         } else {
             Ok(())
         };
@@ -1860,10 +1905,10 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         self.reinit_and_flush_unsafe(false)
     }
 
-    pub(crate) fn stream_h264(
+    pub(crate) fn stream_h264<'a>(
         &mut self,
         path: &std::path::Path,
-        looping: bool,
+        playback: impl Into<H264Playback<'a>>,
         stop: &AtomicBool,
         fps: f32,
         play_count: u8,
@@ -1872,6 +1917,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         let mut file =
             lianli_shared::media::open_regular_file(path).context("opening h264 file")?;
         anyhow::ensure!(file.metadata()?.len() > 0, "Empty H.264 file");
+        let playback = playback.into();
         let mut file_buf = vec![0u8; validate_h264_chunk_size(self.transport.h264_chunk_size())?];
         let interval = chunk_interval(fps);
         let mut next_deadline = Instant::now() + interval;
@@ -1883,21 +1929,14 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         let result = self.stream_h264_inner(
             &mut file,
             &mut file_buf,
-            looping,
+            playback,
             stop,
             interval,
             &mut next_deadline,
             play_count,
             play_tick,
         );
-        // A finite upload can finish before the panel presents its buffered frames.
-        let ended = self.stream_end(
-            result.is_ok(),
-            looping
-                || stop.load(Ordering::Relaxed)
-                || lianli_transport::usb::shutting_down()
-                || result.is_err(),
-        );
+        let ended = self.stream_end(result.is_ok(), playback, stop);
         result.and(ended)
     }
 
@@ -1906,7 +1945,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         &mut self,
         file: &mut std::fs::File,
         file_buf: &mut [u8],
-        looping: bool,
+        playback: H264Playback<'_>,
         stop: &AtomicBool,
         interval: Duration,
         next_deadline: &mut Instant,
@@ -1915,8 +1954,9 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     ) -> Result<()> {
         use std::io::Seek;
         let length = file.metadata()?.len();
+        self.apply_hide_ranges(playback, stop)?;
         while !stop.load(Ordering::Relaxed) && !lianli_transport::usb::shutting_down() {
-            let Some((n, is_last)) = read_stream_chunk(file, file_buf, looping, length)? else {
+            let Some((n, is_last)) = read_stream_chunk(file, file_buf, playback, length)? else {
                 break;
             };
             if stop.load(Ordering::Relaxed) {
@@ -1927,6 +1967,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 // Play was stopped and the panel reinitialised; restart the
                 // clip from its first keyframe rather than resuming mid-GOP.
                 file.seek(std::io::SeekFrom::Start(0))?;
+                self.apply_hide_ranges(playback, stop)?;
                 *next_deadline = Instant::now() + interval;
                 continue;
             }
@@ -1969,7 +2010,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
             }
             Ok(())
         })();
-        let ended = self.stream_end(result.is_ok(), true);
+        let ended = self.stream_end(result.is_ok(), H264Playback::Continuous, stop);
         self.tx_read_flush();
         self.initialized = false;
         result.and(ended)
@@ -2075,19 +2116,20 @@ fn sleep_until(next_deadline: &mut Instant, interval: Duration) {
 fn read_stream_chunk(
     reader: &mut (impl std::io::Read + std::io::Seek),
     buffer: &mut [u8],
-    looping: bool,
+    playback: H264Playback<'_>,
     length: u64,
 ) -> Result<Option<(usize, bool)>> {
     let mut count = reader.read(buffer).context("reading H.264 chunk")?;
     if count == 0 {
-        if !looping {
+        if matches!(playback, H264Playback::Once) {
             return Ok(None);
         }
         reader.seek(std::io::SeekFrom::Start(0))?;
         count = reader.read(buffer).context("restarting H.264 loop")?;
         anyhow::ensure!(count > 0, "cannot loop an empty H.264 stream");
     }
-    let last = !looping && reader.stream_position()? >= length;
+    // The Curve sender marks the last chunk of each pass even when rewinding.
+    let last = !matches!(playback, H264Playback::Continuous) && reader.stream_position()? >= length;
     Ok(Some((count, last)))
 }
 
@@ -2301,24 +2343,36 @@ mod file_stream_tests {
     use std::io::Cursor;
 
     #[test]
-    fn looping_chunks_never_signal_end_of_playback() {
+    fn ordinary_looping_chunks_never_signal_end_of_playback() {
         let mut source = Cursor::new(vec![1, 2, 3]);
         let mut buffer = [0; 2];
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Continuous, 3).unwrap(),
             Some((2, false))
         );
         assert_eq!(buffer, [1, 2]);
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Continuous, 3).unwrap(),
             Some((1, false))
         );
         assert_eq!(buffer[0], 3);
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Continuous, 3).unwrap(),
             Some((2, false))
         );
         assert_eq!(buffer, [1, 2]);
+    }
+
+    #[test]
+    fn curve_theme_marks_each_pass_and_continues_with_the_first_chunk() {
+        let mut source = Cursor::new(vec![1, 2, 3, 4]);
+        let mut buffer = [0; 2];
+        let mode = H264Playback::CurveTheme(&[[1, 2]]);
+        for i in 0..6 {
+            let chunk = read_stream_chunk(&mut source, &mut buffer, mode, 4).unwrap();
+            assert_eq!(chunk, Some((2, i % 2 == 1)));
+            assert_eq!(buffer, if i % 2 == 0 { [1, 2] } else { [3, 4] });
+        }
     }
 
     #[test]
@@ -2326,15 +2380,15 @@ mod file_stream_tests {
         let mut source = Cursor::new(vec![1, 2, 3]);
         let mut buffer = [0; 2];
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Once, 3).unwrap(),
             Some((2, false))
         );
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Once, 3).unwrap(),
             Some((1, true))
         );
         assert_eq!(
-            read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),
+            read_stream_chunk(&mut source, &mut buffer, H264Playback::Once, 3).unwrap(),
             None
         );
     }
@@ -2381,9 +2435,8 @@ mod file_stream_tests {
 
     #[test]
     fn empty_loop_returns_an_error_instead_of_spinning() {
-        assert!(
-            read_stream_chunk(&mut Cursor::new(Vec::<u8>::new()), &mut [0; 2], true, 0).is_err()
-        );
+        let mut empty = Cursor::new(Vec::<u8>::new());
+        assert!(read_stream_chunk(&mut empty, &mut [0; 2], H264Playback::Continuous, 0).is_err());
     }
 }
 
@@ -2576,12 +2629,14 @@ mod overlay_interruption_tests {
         }
     }
 
-    fn opcode(packet: &[u8]) -> u8 {
+    fn command_header(packet: &[u8]) -> [u8; 40] {
         let mut header = packet[..504].to_vec();
         cbc::Decryptor::<des::Des>::new_from_slices(b"slv3tuzx", b"slv3tuzx")
             .unwrap()
             .decrypt_padded_mut::<Pkcs7>(&mut header)
-            .unwrap()[0]
+            .unwrap()[..40]
+            .try_into()
+            .unwrap()
     }
 
     impl LcdBulk for Panel {
@@ -2615,9 +2670,11 @@ mod overlay_interruption_tests {
         }
 
         fn write_full(&self, packet: &[u8], _: Duration) -> Result<(), TransportError> {
-            let command = opcode(packet);
+            let header = command_header(packet);
+            let command = header[0];
             self.received.borrow_mut().push(match command {
                 CMD_START_PLAY => "StartPlay",
+                CMD_HIDE_SHOW_FRAMES if header[8..].iter().any(|&b| b != 0) => "SetRanges",
                 CMD_HIDE_SHOW_FRAMES => "SetHideShowFrames",
                 CMD_QUERY_BLOCK => "QueryBlock",
                 CMD_GET_H2_PARAMS => "GetH2Params",
@@ -2639,7 +2696,7 @@ mod overlay_interruption_tests {
         }
 
         fn write_full_counted(&self, packet: &[u8], _: Duration) -> Result<(), IncompleteWrite> {
-            match (opcode(packet), self.push_png) {
+            match (command_header(packet)[0], self.push_png) {
                 (CMD_FRAME_RATE, _) => {
                     self.received.borrow_mut().push("FrameRate");
                     Ok(())
@@ -2688,6 +2745,37 @@ mod overlay_interruption_tests {
     }
 
     #[test]
+    fn cancelled_theme_cannot_install_ranges_after_initialization() {
+        let mut core = test_core(Panel::new([2], PushPng::SentNothing));
+        let stop = AtomicBool::new(true);
+        core.apply_hide_ranges(H264Playback::CurveTheme(&[[7, 13]]), &stop)
+            .unwrap();
+        assert!(core.transport.lock().received().is_empty());
+    }
+
+    #[test]
+    fn theme_ranges_clear_after_stop_and_propagate_a_failed_reset() {
+        for failures in [0, 2] {
+            let stop = AtomicBool::new(false);
+            let mut core = test_core(Panel::new([2], PushPng::SentNothing));
+            let mode = H264Playback::CurveTheme(&[[7, 13]]);
+            core.stream_begin();
+            core.apply_hide_ranges(mode, &stop).unwrap();
+            core.send_h264_chunk(&[0; 4], true, 1, 0, &stop).unwrap();
+            core.transport.lock().hide_failures.set(failures);
+            stop.store(true, Ordering::Release);
+            let result = core.stream_end(true, mode, &stop);
+            assert_eq!(result.is_err(), failures == 2);
+            assert!(!core.transport.is_streaming());
+            let mut expected = vec!["SetRanges", "StartPlay", "StopPlay", "SetHideShowFrames"];
+            if failures == 2 {
+                expected.push("SetHideShowFrames");
+            }
+            assert_eq!(core.transport.lock().received(), expected);
+        }
+    }
+
+    #[test]
     fn hide_command_retries_once_and_propagates_a_second_write_failure() {
         for failures in [1, 2] {
             let panel = Panel::new([], PushPng::SentNothing);
@@ -2716,7 +2804,8 @@ mod overlay_interruption_tests {
         for _ in 0..2 {
             core.send_h264_chunk(&[0; 4], false, 1, 0, &stop).unwrap();
         }
-        core.stream_end(true, true).unwrap();
+        core.stream_end(true, H264Playback::Continuous, &stop)
+            .unwrap();
         assert_eq!(
             core.transport.lock().received(),
             ["StartPlay", "FrameRate", "StartPlay", "StopPlay"]
@@ -2749,7 +2838,9 @@ mod overlay_interruption_tests {
             assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
             let next_chunk = core.send_h264_chunk(&[0; 4], false, 1, 0, &stop);
             assert!(next_chunk.unwrap_err().is::<LcdTransferInterrupted>());
-            assert!(core.stream_end(false, true).is_err());
+            assert!(core
+                .stream_end(false, H264Playback::CurveTheme(&[[1, 2]]), &stop)
+                .is_err());
             assert_eq!(core.transport.lock().received(), received);
         }
     }

@@ -111,10 +111,11 @@ impl FrameSource for Theme3dSource {
         let transport = sender
             .shared_transport()
             .ok_or_else(|| anyhow::anyhow!("LCD transport unavailable"))?;
-        let owner = sender.stream_h264(
+        let owner = sender.stream_theme(
             self.asset.video_path().to_path_buf(),
             true,
             self.asset.fps(),
+            self.asset.hide_ranges(),
         )?;
         self.started = true;
         if !self.asset.has_overlay() {

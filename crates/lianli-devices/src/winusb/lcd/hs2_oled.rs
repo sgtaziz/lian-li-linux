@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration as StdDuration;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::core::{SharedTransport, WinUsbLcdCore};
+use super::core::{H264Playback, SharedTransport, WinUsbLcdCore};
 use super::trait_::{BoxedWinUsbLcd, WinUsbLcd};
 
 const WRITE_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -55,8 +55,7 @@ impl Hs2OledWinUsbLcd {
 
         self.core.stop_playback()?;
 
-        // Template ranges are preserved on import. Only the zero payload
-        // has a known wire layout.
+        // A previous process may have left its theme's ranges active.
         let hide_show = self
             .core
             .builder_mut()
@@ -149,12 +148,28 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
+        self.stream_curve_theme(path, looping, stop, fps, &[])
+    }
+    fn stream_curve_theme(
+        &mut self,
+        path: &Path,
+        looping: bool,
+        stop: &AtomicBool,
+        fps: f32,
+        hide_ranges: &[[u32; 2]],
+    ) -> Result<()> {
+        let playback = if hide_ranges.is_empty() {
+            H264Playback::from(looping)
+        } else {
+            anyhow::ensure!(looping, "Curve hide ranges require a looping theme");
+            H264Playback::CurveTheme(hide_ranges)
+        };
         self.initialize()?;
         self.capture_play_tick();
         self.core.apply_stream_fps(fps)?;
         self.core.stream_h264(
             path,
-            looping,
+            playback,
             stop,
             fps,
             self.core.screen().play_count,
