@@ -1,5 +1,5 @@
 use super::runtime::{FrameSource, LcdBackend};
-use lianli_devices::winusb::lcd::{hide_frames_params, OverlayPusher, SharedTransport};
+use lianli_devices::winusb::lcd::OverlayPusher;
 use lianli_media::Theme3dAsset;
 use lianli_shared::screen::ScreenInfo;
 use parking_lot::Mutex;
@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 const OVERLAY_INTERVAL: Duration = Duration::from_secs(1);
-const NO_HIDDEN_FRAMES: [u8; 32] = [0; 32];
 const NEEDS_HS2: &str = "3D themes need the HydroShift II OLED Curve";
 
 const _: fn() = || {
@@ -18,11 +17,10 @@ const _: fn() = || {
     shared_across_threads::<Theme3dAsset>();
 };
 
-/// The push lock is held across the stop check and the queueing, so once
-/// `request` returns no overlay can reach the slot of the next stream.
+/// Once `request` returns no new overlay can be queued by this worker.
 #[derive(Default)]
 struct OverlayStop {
-    requested: AtomicBool,
+    requested: Arc<AtomicBool>,
     push: Mutex<()>,
 }
 
@@ -58,10 +56,9 @@ fn overlay_fps(theme_fps: f32) -> u8 {
     theme_fps.round().clamp(1.0, max_fps) as u8
 }
 
-/// Streams a 3D theme's video untouched and overlays its sensor values once a second.
+/// Streams a 3D theme's prepared video and overlays its sensor values once a second.
 pub(super) struct Theme3dSource {
     asset: Arc<Theme3dAsset>,
-    transport: Option<SharedTransport>,
     stop: Arc<OverlayStop>,
     started: bool,
     overlay: Option<JoinHandle<()>>,
@@ -71,24 +68,22 @@ impl Theme3dSource {
     pub(super) fn new(asset: Arc<Theme3dAsset>) -> Theme3dSource {
         Theme3dSource {
             asset,
-            transport: None,
             stop: Arc::default(),
             started: false,
             overlay: None,
         }
     }
 
-    fn spawn_overlay(&self, transport: SharedTransport) -> std::io::Result<JoinHandle<()>> {
+    fn spawn_overlay(&self, mut pusher: OverlayPusher) -> std::io::Result<JoinHandle<()>> {
         let asset = Arc::clone(&self.asset);
         let stop = Arc::clone(&self.stop);
-        let mut pusher = OverlayPusher::new(transport, overlay_fps(self.asset.fps()));
         thread::Builder::new()
             .name("lcd-3d-overlay".into())
             .spawn(move || {
                 run_overlay_loop(
                     OVERLAY_INTERVAL,
                     &stop.requested,
-                    || asset.read_values(),
+                    || asset.read_values_cancellable(&stop.requested),
                     |values| Ok(asset.render_overlay(values)?),
                     |png| stop.push_unless_requested(|| pusher.push_png(png)),
                 )
@@ -99,9 +94,6 @@ impl Theme3dSource {
 impl FrameSource for Theme3dSource {
     fn request_stop(&mut self) {
         stop_overlay(&self.stop, self.overlay.as_ref());
-        if let Some(transport) = &self.transport {
-            transport.set_hide_frames(NO_HIDDEN_FRAMES);
-        }
     }
 
     fn retirement_complete(&self) -> bool {
@@ -119,9 +111,7 @@ impl FrameSource for Theme3dSource {
         let transport = sender
             .shared_transport()
             .ok_or_else(|| anyhow::anyhow!("LCD transport unavailable"))?;
-        self.transport = Some(Arc::clone(&transport));
-        transport.set_hide_frames(hide_frames_params(self.asset.hide_ranges()));
-        sender.stream_h264(
+        let owner = sender.stream_h264(
             self.asset.video_path().to_path_buf(),
             true,
             self.asset.fps(),
@@ -130,7 +120,8 @@ impl FrameSource for Theme3dSource {
         if !self.asset.has_overlay() {
             return Ok(());
         }
-        match self.spawn_overlay(transport) {
+        let pusher = OverlayPusher::new(transport, owner, overlay_fps(self.asset.fps()));
+        match self.spawn_overlay(pusher) {
             Ok(overlay) => self.overlay = Some(overlay),
             Err(error) => {
                 warn!("3D theme overlay worker did not start; playing without overlays: {error}")
@@ -146,8 +137,6 @@ impl FrameSource for Theme3dSource {
 
 impl Drop for Theme3dSource {
     fn drop(&mut self) {
-        // Hide frames are reset only in request_stop. A retired source is
-        // dropped on the retirement worker, after the next source set its own.
         stop_overlay(&self.stop, self.overlay.as_ref());
         let Some(overlay) = self.overlay.take() else {
             return;
@@ -165,9 +154,7 @@ impl Drop for Theme3dSource {
     }
 }
 
-/// Renders only when the values differ from the last successful render and
-/// pushes the latest PNG every tick, so an overlay dropped at stream start
-/// comes back on the next tick. Failures are logged and never end the loop.
+/// Resend the latest PNG at the vendor cadence, rendering only on change.
 pub(super) fn run_overlay_loop(
     interval: Duration,
     stop: &AtomicBool,

@@ -6,6 +6,7 @@ use lianli_shared::config::{ConfigKey, LcdConfig};
 use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::LcdTemplate;
+use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
@@ -175,14 +176,11 @@ fn prepare(
     }) else {
         return;
     };
-    let sensors = if request
-        .jobs
-        .iter()
-        .any(|job| media_needs_sensors(&job.config))
-    {
-        lianli_shared::sensors::enumerate_sensors()
-    } else {
-        Vec::new()
+    let sensors = OnceCell::new();
+    let discover = || {
+        sensors
+            .get_or_init(lianli_shared::sensors::enumerate_sensors)
+            .as_slice()
     };
     for job in request.jobs {
         let control = control.next_asset();
@@ -199,7 +197,12 @@ fn prepare(
                     lianli_shared::media_dependencies::stored_lcd_dependencies(&job.config)
                 });
         usage.record(&dependencies);
-        let fallback = video_without_library(&job.config, &request.theme3d_library);
+        let fallback = theme_video_fallback(
+            &job.config,
+            &request.theme3d_library,
+            &job.target.screen,
+            job.h264,
+        );
         let config = fallback.as_ref().unwrap_or(&job.config);
         let prepared = if let Some(asset) = job.cached_fallback.filter(|_| fallback.is_some()) {
             // Retrying an absent library should not re-encode the same managed video.
@@ -209,7 +212,8 @@ fn prepare(
                 config,
                 &request.theme3d_library,
                 &screen,
-                &sensors,
+                request.default_fps,
+                discover,
                 &control,
             )
         } else {
@@ -218,7 +222,11 @@ fn prepare(
                 request.default_fps,
                 &screen,
                 screen.h264,
-                &sensors,
+                if matches!(config.media_type, MediaType::Sensor | MediaType::Custom) {
+                    discover()
+                } else {
+                    &[]
+                },
                 &request.templates,
                 &control,
             )
@@ -227,9 +235,9 @@ fn prepare(
             .and_then(|kind| {
                 control.check()?;
                 let stream_fps = match &kind {
+                    MediaAssetKind::Theme3d { asset } => asset.fps(),
                     MediaAssetKind::Custom { asset } => asset.render_fps(),
-                    _ => job
-                        .config
+                    _ => config
                         .fps
                         .unwrap_or(request.default_fps)
                         .min(request.default_fps)
@@ -267,24 +275,34 @@ fn prepare(
 
 // Managed storage transfers the ordinary MP4. Keep the saved settings intact
 // so a later library import can restore the overlay.
-fn video_without_library(config: &LcdConfig, library: &std::path::Path) -> Option<LcdConfig> {
+fn theme_video_fallback(
+    config: &LcdConfig,
+    library: &std::path::Path,
+    screen: &ScreenInfo,
+    h264: bool,
+) -> Option<LcdConfig> {
     let settings = config.theme3d_settings()?;
+    if *screen != ScreenInfo::HYDROSHIFT2_OLED_CURVE {
+        return None;
+    }
     let name = std::path::Path::new(&settings.theme);
     if name.file_name()? != name.as_os_str() || config.path.is_none() {
         return None;
     }
-    let err = library.join(name).symlink_metadata().err()?;
-    if err.kind() != std::io::ErrorKind::NotFound {
-        return None;
+    if h264 {
+        let err = library.join(name).symlink_metadata().err()?;
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return None;
+        }
     }
     let mut video = config.clone();
     video.theme3d = None;
+    // The importer tags MP4s for landscape previews. Undo FFmpeg's automatic
+    // rotation and ignore hidden video settings left by a previous selection.
+    video.orientation = 90.0;
+    video.framing = Default::default();
+    video.fps = None;
     Some(video)
-}
-
-fn media_needs_sensors(config: &LcdConfig) -> bool {
-    matches!(config.media_type, MediaType::Sensor | MediaType::Custom)
-        || config.theme3d_settings().is_some()
 }
 
 fn deliver(
@@ -330,45 +348,36 @@ mod tests {
     }
 
     #[test]
-    fn a_transferred_video_plays_alone_only_when_the_library_entry_is_absent() {
+    fn a_theme_uses_plain_video_when_the_library_is_missing_or_h264_is_disabled() {
         let dir = tempfile::tempdir().unwrap();
         let mut config: LcdConfig = serde_json::from_value(serde_json::json!({
             "index": 0, "type": "video", "path": "managed.mp4", "theme3d": {"theme": "sample"}
         }))
         .unwrap();
-        let fallback = video_without_library(&config, dir.path()).unwrap();
+        config.orientation = 180.0;
+        config.framing.zoom = 2.0;
+        config.fps = Some(10.0);
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let fallback = theme_video_fallback(&config, dir.path(), &curve, true).unwrap();
         assert_eq!(fallback.path, config.path);
         assert!(fallback.theme3d_settings().is_none());
         assert_eq!(config.theme3d_settings().unwrap().theme, "sample");
+        assert_eq!(fallback.orientation, 90.0);
+        assert!(fallback.framing.is_default());
+        assert_eq!(fallback.fps, None);
+        assert_eq!(config.orientation, 180.0);
+        assert_eq!(config.framing.zoom, 2.0);
         std::fs::create_dir(dir.path().join("sample")).unwrap();
-        assert!(video_without_library(&config, dir.path()).is_none());
+        assert!(theme_video_fallback(&config, dir.path(), &curve, true).is_none());
+        assert!(
+            theme_video_fallback(&config, dir.path(), &ScreenInfo::WIRELESS_LCD, false).is_none()
+        );
+        let jpeg = theme_video_fallback(&config, dir.path(), &curve, false).unwrap();
+        assert_eq!(jpeg.path, config.path);
+        assert!(jpeg.theme3d_settings().is_none());
         config.theme3d.as_mut().unwrap().theme = "../outside".into();
-        assert!(video_without_library(&config, dir.path()).is_none());
-    }
-
-    #[test]
-    fn media_that_reads_sensors_gets_the_enumerated_list() {
-        let config = |media_type: MediaType, theme3d: bool| {
-            let mut config: LcdConfig =
-                serde_json::from_value(serde_json::json!({"index": 0, "type": "video"})).unwrap();
-            config.media_type = media_type;
-            config.theme3d = theme3d.then(Default::default);
-            config
-        };
-        for media_type in [MediaType::Sensor, MediaType::Custom] {
-            assert!(
-                media_needs_sensors(&config(media_type, false)),
-                "{media_type:?}"
-            );
-        }
-        assert!(media_needs_sensors(&config(MediaType::Video, true)));
-        for media_type in [MediaType::Image, MediaType::Video, MediaType::Color] {
-            assert!(
-                !media_needs_sensors(&config(media_type, false)),
-                "{media_type:?}"
-            );
-        }
-        assert!(!media_needs_sensors(&config(MediaType::Image, true)));
+        assert!(theme_video_fallback(&config, dir.path(), &curve, true).is_none());
+        assert!(theme_video_fallback(&config, dir.path(), &curve, false).is_none());
     }
 
     #[test]

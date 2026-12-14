@@ -3,27 +3,99 @@
 use crate::sensors::{NvidiaMetric, SensorInfo, SensorSource, Unit};
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct NvidiaQuery {
+    cancel: AtomicBool,
+    ready: Condvar,
+    output: Mutex<Option<Vec<u8>>>,
+}
+
+type PendingQuery = Mutex<Option<(Arc<NvidiaQuery>, usize)>>;
+
+// A driver stuck in the kernel can delay wait() even after SIGKILL. Callers
+// share one probe and can leave without waiting for its worker to reap it.
+fn query_nvidia(
+    pending: &'static PendingQuery,
+    stop: &AtomicBool,
+    timeout: Duration,
+    run: impl FnOnce(&AtomicBool) -> Vec<u8> + Send + 'static,
+) -> Option<Vec<u8>> {
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    let deadline = Instant::now() + timeout;
+    let query = {
+        let mut current = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((query, waiters)) = current.as_mut() {
+            if *waiters == 0 {
+                return None;
+            }
+            *waiters += 1;
+            Arc::clone(query)
+        } else {
+            let query = Arc::new(NvidiaQuery::default());
+            let worker = Arc::clone(&query);
+            std::thread::Builder::new()
+                .name("nvidia-list".into())
+                .spawn(move || {
+                    let result = run(&worker.cancel);
+                    *worker.output.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                    worker.ready.notify_all();
+                    *pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                })
+                .ok()?;
+            *current = Some((Arc::clone(&query), 1));
+            query
+        }
+    };
+    let mut output = query.output.lock().unwrap_or_else(|e| e.into_inner());
+    while output.is_none() && !stop.load(Ordering::Relaxed) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        output = query
+            .ready
+            .wait_timeout(output, remaining.min(Duration::from_millis(25)))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    if output.is_none() {
+        let mut current = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, waiters)) = current.as_mut() {
+            *waiters -= 1;
+            if *waiters == 0 {
+                query.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    output.clone()
+}
 
 /// Emit `SensorInfo` records for every NVIDIA GPU reported by `nvidia-smi`.
 ///
 /// No-op when the binary is missing or no NVIDIA GPU is present.
 pub fn enumerate_nvidia(sensors: &mut Vec<SensorInfo>) {
-    let Ok(output) = Command::new("nvidia-smi")
-        .args([
+    enumerate_nvidia_cancellable(sensors, &AtomicBool::new(false));
+}
+
+pub fn enumerate_nvidia_cancellable(sensors: &mut Vec<SensorInfo>, stop: &AtomicBool) {
+    static PENDING: PendingQuery = Mutex::new(None);
+    let mut command = Command::new("nvidia-smi");
+    command.args([
             "--query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.free,memory.total,clocks.current.graphics,clocks.current.memory",
             "--format=csv,noheader,nounits",
-        ])
-        .output()
-    else {
+        ]);
+    let Some(output) = query_nvidia(&PENDING, stop, Duration::from_secs(1), move |cancel| {
+        crate::sensors::command::output_cancellable(command, cancel).unwrap_or_default()
+    }) else {
         return;
     };
-    if !output.status.success() {
-        return;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output);
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split(", ").collect();
         if parts.len() < 9 {
@@ -314,6 +386,23 @@ fn clean_common_prefixes(mut gpus: HashMap<String, String>) -> HashMap<String, S
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_probe_cannot_hold_callers_or_launch_more_helpers() {
+        static PENDING: PendingQuery = Mutex::new(None);
+        let (release, wait) = std::sync::mpsc::channel();
+        let (sent, cancelled) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(false);
+        let output = query_nvidia(&PENDING, &stop, Duration::from_millis(50), move |cancel| {
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            sent.send(cancel.load(Ordering::Relaxed)).unwrap();
+            Vec::new()
+        });
+        assert!(output.is_none());
+        assert!(query_nvidia(&PENDING, &stop, Duration::from_secs(1), |_| vec![1]).is_none());
+        release.send(()).unwrap();
+        assert!(cancelled.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
 
     #[test]
     fn topology_changes_refresh_labels_without_losing_successful_results_on_failure() {

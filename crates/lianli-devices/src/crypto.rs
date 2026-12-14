@@ -249,12 +249,8 @@ impl PacketBuilder {
         self.build_winusb(CMD_CLEAR_PNG, &params)
     }
 
-    pub fn hide_show_frames_header_winusb(&mut self, params: &[u8; 32]) -> Vec<u8> {
-        self.build_winusb(CMD_HIDE_SHOW_FRAMES, params)
-    }
-
     pub fn hide_show_frames_none_header_winusb(&mut self) -> Vec<u8> {
-        self.hide_show_frames_header_winusb(&[0u8; 32])
+        self.build_winusb(CMD_HIDE_SHOW_FRAMES, &[0u8; 32])
     }
 
     pub fn get_h264_block_header_winusb(&mut self) -> Vec<u8> {

@@ -1,7 +1,8 @@
 use super::core::SharedTransport;
 use crate::crypto::PacketBuilder;
 use lianli_transport::usb::IncompleteWrite;
-use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
@@ -11,33 +12,51 @@ pub const OVERLAY_MIN_GAP: Duration = Duration::from_millis(900);
 
 const MAX_OVERLAY_PNG: usize = 1_048_576;
 
-/// Latest overlay batch waiting for the stream thread, plus when one last went out.
+/// The accepted stop token identifies the stream, including while its USB
+/// worker is finishing the previous stream's last chunk.
 #[derive(Default)]
 pub(crate) struct OverlaySlot {
-    packets: Mutex<Option<Vec<Vec<u8>>>>,
-    last_sent: Mutex<Option<Instant>>,
+    owner: Option<Arc<AtomicBool>>,
+    packets: Option<Vec<Vec<u8>>>,
+    last_sent: Option<Instant>,
 }
 
 impl OverlaySlot {
-    pub(crate) fn put(&self, packets: Vec<Vec<u8>>) {
-        *self.packets.lock() = Some(packets);
+    fn belongs_to(&self, stream: &AtomicBool) -> bool {
+        self.owner
+            .as_deref()
+            .is_some_and(|owner| std::ptr::eq(owner, stream))
     }
 
-    pub(crate) fn take_due(&self, now: Instant) -> Option<Vec<Vec<u8>>> {
-        let mut packets = self.packets.lock();
-        packets.as_ref()?;
-        let mut last_sent = self.last_sent.lock();
-        if last_sent.is_some_and(|at| now.saturating_duration_since(at) < OVERLAY_MIN_GAP) {
+    pub(super) fn put(&mut self, owner: &Arc<AtomicBool>, packets: Vec<Vec<u8>>) {
+        if owner.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.belongs_to(owner) {
+            self.owner = Some(Arc::clone(owner));
+            self.last_sent = None;
+        }
+        self.packets = Some(packets);
+    }
+
+    pub(super) fn take_due(&mut self, stream: &AtomicBool, now: Instant) -> Option<Vec<Vec<u8>>> {
+        if !self.belongs_to(stream)
+            || stream.load(Ordering::Acquire)
+            || self
+                .last_sent
+                .is_some_and(|at| now.saturating_duration_since(at) < OVERLAY_MIN_GAP)
+        {
             return None;
         }
-        *last_sent = Some(now);
-        packets.take()
+        let packets = self.packets.take()?;
+        self.last_sent = Some(now);
+        Some(packets)
     }
 
-    pub(crate) fn clear(&self) {
-        let mut packets = self.packets.lock();
-        *packets = None;
-        *self.last_sent.lock() = None;
+    fn clear(&mut self, stream: &AtomicBool) {
+        if self.belongs_to(stream) {
+            *self = Self::default();
+        }
     }
 }
 
@@ -55,17 +74,6 @@ pub fn overlay_packets(
     let mut push_png = builder.png_header_winusb(png.len());
     push_png.extend_from_slice(png);
     Ok(vec![frame_rate, push_png])
-}
-
-/// Provisional HideShowFrames layout: up to four (start, end) frame pairs as
-/// big-endian u32, the rest zero. Not yet confirmed against an L-Connect capture.
-pub fn hide_frames_params(ranges: &[[u32; 2]]) -> [u8; 32] {
-    let mut params = [0u8; 32];
-    for (slot, [start, end]) in params.as_chunks_mut::<8>().0.iter_mut().zip(ranges) {
-        slot[..4].copy_from_slice(&start.to_be_bytes());
-        slot[4..].copy_from_slice(&end.to_be_bytes());
-    }
-    params
 }
 
 /// An overlay that sent nothing is dropped so the video continues. Batches
@@ -112,14 +120,16 @@ pub(crate) fn send_overlay_packets(
 /// Queues overlay PNGs for the stream thread to send between H.264 chunks.
 pub struct OverlayPusher {
     link: SharedTransport,
+    owner: Arc<AtomicBool>,
     builder: PacketBuilder,
     fps: u8,
 }
 
 impl OverlayPusher {
-    pub fn new(link: SharedTransport, fps: u8) -> Self {
+    pub fn new(link: SharedTransport, owner: Arc<AtomicBool>, fps: u8) -> Self {
         Self {
             link,
+            owner,
             builder: PacketBuilder::new(),
             fps,
         }
@@ -127,8 +137,14 @@ impl OverlayPusher {
 
     pub fn push_png(&mut self, png: &[u8]) -> anyhow::Result<()> {
         let packets = overlay_packets(&mut self.builder, png, self.fps)?;
-        self.link.queue_overlay(packets);
+        self.link.overlay.lock().put(&self.owner, packets);
         Ok(())
+    }
+}
+
+impl Drop for OverlayPusher {
+    fn drop(&mut self) {
+        self.link.overlay.lock().clear(&self.owner);
     }
 }
 
@@ -136,6 +152,7 @@ impl OverlayPusher {
 mod tests {
     use super::*;
     use des::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use parking_lot::Mutex;
 
     fn header(packet: &[u8]) -> Vec<u8> {
         let mut encrypted = packet[..504].to_vec();
@@ -148,36 +165,46 @@ mod tests {
 
     #[test]
     fn slot_is_latest_wins_and_paced() {
-        let slot = OverlaySlot::default();
+        let mut slot = OverlaySlot::default();
+        let owner = Arc::new(AtomicBool::new(false));
         let t0 = Instant::now();
-        slot.put(vec![vec![1]]);
-        slot.put(vec![vec![2]]);
-        assert_eq!(slot.take_due(t0), Some(vec![vec![2]]));
-        slot.put(vec![vec![3]]);
-        assert_eq!(slot.take_due(t0 + Duration::from_millis(500)), None);
-        assert_eq!(slot.take_due(t0 + OVERLAY_MIN_GAP), Some(vec![vec![3]]));
+        slot.put(&owner, vec![vec![1]]);
+        slot.put(&owner, vec![vec![2]]);
+        assert_eq!(slot.take_due(&owner, t0), Some(vec![vec![2]]));
+        slot.put(&owner, vec![vec![3]]);
+        assert_eq!(slot.take_due(&owner, t0 + Duration::from_millis(500)), None);
+        assert_eq!(
+            slot.take_due(&owner, t0 + OVERLAY_MIN_GAP),
+            Some(vec![vec![3]])
+        );
     }
 
     #[test]
-    fn cleared_slot_yields_nothing() {
-        let slot = OverlaySlot::default();
-        slot.put(vec![vec![1]]);
-        slot.clear();
-        assert_eq!(slot.take_due(Instant::now() + Duration::from_secs(5)), None);
+    fn a_cancelled_stream_cannot_send_its_pending_overlay() {
+        let mut slot = OverlaySlot::default();
+        let owner = Arc::new(AtomicBool::new(false));
+        slot.put(&owner, vec![vec![1]]);
+        owner.store(true, Ordering::Release);
+        assert_eq!(slot.take_due(&owner, Instant::now()), None);
     }
 
     #[test]
-    fn clear_at_stream_begin_drops_late_push_and_restarts_pacing() {
-        let slot = OverlaySlot::default();
+    fn replacement_keeps_its_first_overlay_when_previous_stream_retires() {
+        let mut slot = OverlaySlot::default();
+        let old = Arc::new(AtomicBool::new(false));
+        let new = Arc::new(AtomicBool::new(false));
         let t0 = Instant::now();
-        slot.put(vec![vec![1]]);
-        assert_eq!(slot.take_due(t0), Some(vec![vec![1]]));
-        slot.put(vec![vec![2]]);
-        slot.clear();
+        slot.put(&old, vec![vec![1]]);
+        assert_eq!(slot.take_due(&old, t0), Some(vec![vec![1]]));
+        slot.put(&old, vec![vec![2]]);
+        assert_eq!(slot.take_due(&new, t0 + OVERLAY_MIN_GAP), None);
+        old.store(true, Ordering::Release);
+        slot.put(&new, vec![vec![3]]);
+        assert_eq!(slot.take_due(&old, t0), None);
+        slot.put(&old, vec![vec![4]]);
+        slot.clear(&old);
         let first_chunk = t0 + Duration::from_millis(10);
-        assert_eq!(slot.take_due(first_chunk), None);
-        slot.put(vec![vec![3]]);
-        assert_eq!(slot.take_due(first_chunk), Some(vec![vec![3]]));
+        assert_eq!(slot.take_due(&new, first_chunk), Some(vec![vec![3]]));
     }
 
     #[test]
@@ -198,23 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn hide_frames_params_encode_flower_ranges() {
-        let p = hide_frames_params(&[[150, 308], [455, 569]]);
-        assert_eq!(
-            &p[..16],
-            &[0, 0, 0, 0x96, 0, 0, 1, 0x34, 0, 0, 1, 0xC7, 0, 0, 2, 0x39]
-        );
-        assert!(p[16..].iter().all(|b| *b == 0));
-        assert_eq!(hide_frames_params(&[]), [0u8; 32]);
-    }
-
-    #[test]
-    fn hide_show_frames_header_carries_params_and_none_stays_zero() {
+    fn hide_show_frames_uses_only_the_verified_zero_parameters() {
         let mut b = PacketBuilder::new();
-        let params = hide_frames_params(&[[150, 308], [455, 569]]);
-        let packet = header(&b.hide_show_frames_header_winusb(&params));
-        assert_eq!(packet[0], crate::crypto::CMD_HIDE_SHOW_FRAMES);
-        assert_eq!(&packet[8..40], &params);
         let none = header(&b.hide_show_frames_none_header_winusb());
         assert_eq!(none[0], crate::crypto::CMD_HIDE_SHOW_FRAMES);
         assert!(none[8..].iter().all(|b| *b == 0));

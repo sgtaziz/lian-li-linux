@@ -28,7 +28,7 @@ mod slv3;
 mod trait_;
 
 pub use self::core::{lost_lcd_handle, LcdLink, PendingCmd, SharedTransport};
-pub use self::overlay::{hide_frames_params, OverlayPusher};
+pub use self::overlay::OverlayPusher;
 pub use self::playback::{LcdRediscoveryRequired, LcdTransferInterrupted};
 use self::trait_::BoxedWinUsbLcd;
 

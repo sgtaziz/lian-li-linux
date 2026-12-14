@@ -187,7 +187,11 @@ pub(super) fn reading(script: &str, stop: &AtomicBool) -> Result<SensorReading> 
 }
 
 pub(super) fn output(command: Command) -> Result<Vec<u8>> {
-    output_until(command, COMMAND_TIMEOUT, &AtomicBool::new(false))
+    output_cancellable(command, &AtomicBool::new(false))
+}
+
+pub(super) fn output_cancellable(command: Command, stop: &AtomicBool) -> Result<Vec<u8>> {
+    output_until(command, COMMAND_TIMEOUT, stop)
 }
 
 fn output_until(mut command: Command, timeout: Duration, stop: &AtomicBool) -> Result<Vec<u8>> {

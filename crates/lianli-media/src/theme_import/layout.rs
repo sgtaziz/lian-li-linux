@@ -219,6 +219,10 @@ fn bar_layout(item: &Value, x: i64, y: i64) -> Result<Theme3dBar> {
         "Bar outside panel"
     );
     let rgb = |value: &Value| -> Result<[u8; 3]> {
+        ensure!(
+            value.get("$unsupportedColor").is_none(),
+            "Theme bars require explicit ARGB colors"
+        );
         let color = value["argb"].as_u64().context("Invalid bar color")?;
         let [_, r, g, b] = u32::try_from(color)?.to_be_bytes();
         Ok([r, g, b])
@@ -258,6 +262,22 @@ mod tests {
         assert_eq!(bar.to, [16, 48, 96]);
         module["X"] = json!(i32::MAX);
         assert!(module_slot(&module, &heights).is_err());
+    }
+
+    #[test]
+    fn unsupported_colors_only_block_import_when_a_gradient_uses_them() {
+        let mut bar = json!({
+            "posX":1, "posY":10, "width":99, "height":7,
+            "FrontColor":{"argb":0xFF414141u32}, "GradientColor":{"argb":0xFF616161u32},
+            "BackColor":{"$unsupportedColor":true}
+        });
+        assert!(bar_layout(&bar, 0, 0).is_ok());
+        for field in ["FrontColor", "GradientColor"] {
+            let original = bar[field].take();
+            bar[field] = bar["BackColor"].clone();
+            assert!(bar_layout(&bar, 0, 0).is_err());
+            bar[field] = original;
+        }
     }
 
     #[test]

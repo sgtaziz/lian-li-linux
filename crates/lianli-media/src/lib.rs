@@ -251,11 +251,12 @@ pub fn prepare_media_asset(
     }
 }
 
-pub fn prepare_theme3d_asset(
+pub fn prepare_theme3d_asset<'a>(
     cfg: &LcdConfig,
     library: &Path,
     screen: &ScreenInfo,
-    all_sensors: &[SensorInfo],
+    default_fps: f32,
+    sensors: impl FnOnce() -> &'a [SensorInfo],
     control: impl Into<PreparationControl>,
 ) -> Result<MediaAssetKind, MediaError> {
     let control = control.into();
@@ -284,7 +285,9 @@ pub fn prepare_theme3d_asset(
     let theme_json = lianli_shared::theme3d::resolve_manifest(library, settings)
         .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
     control.check()?;
-    let asset = Theme3dAsset::load(&theme_json, Some(settings), all_sensors)?;
+    let mut asset = Theme3dAsset::load_with_sensors(&theme_json, Some(settings), sensors)?;
+    control.check()?;
+    asset.limit_fps(default_fps, screen, &control)?;
     Ok(MediaAssetKind::Theme3d {
         asset: Arc::new(asset),
     })

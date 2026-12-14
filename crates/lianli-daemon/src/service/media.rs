@@ -28,10 +28,29 @@ fn reuse_cached(config: &LcdConfig, asset: &MediaAsset, retry: bool) -> bool {
     !retry || !theme_video_only(config, asset)
 }
 
+fn previous_issue(status: &MediaPreparationStatus) -> Option<UiText> {
+    if status.startup_recovery_required {
+        return None;
+    }
+    Some(UiText {
+        english: status.error.clone()?,
+        ui: status.error_ui.clone(),
+    })
+}
+
 // The requested 3D preparation failed, even though its ordinary video can run.
 // Keep Retry available without losing the working playback or saved settings.
 fn theme_fallback_notice(config: &LcdConfig, asset: &MediaAsset) -> Option<UiText> {
-    theme_video_only(config, asset).then(|| UiText::new(
+    if !theme_video_only(config, asset) {
+        return None;
+    }
+    if matches!(asset.kind, MediaAssetKind::Video { .. }) {
+        return Some(UiText::new(
+            UiMessage::new("status.media.themeH264Disabled"),
+            "H.264 is disabled for this screen. Playing the video without overlays. Turn on H.264 to restore the 3D theme.",
+        ));
+    }
+    Some(UiText::new(
         UiMessage::new("status.media.themeVideoOnly"),
         "The 3D theme is missing from this service’s library. Using the video without overlays. Import the theme for this service, then retry.",
     ))
@@ -107,15 +126,21 @@ impl ServiceManager {
         if self.media_preparation.is_busy() && self.media_requested_keys == keys {
             return;
         }
-        self.media_requested_keys = keys;
+        let previous_keys = std::mem::replace(&mut self.media_requested_keys, keys);
         for target in self.targets.lock().values_mut() {
             target.retry_failed_source();
         }
-        self.media_assets.retain(|index, _| {
+        self.media_assets.retain(|index, asset| {
             self.media_settings
                 .get(index)
                 .zip(cfg.lcds.get(*index))
-                .is_some_and(|(old, new)| same_selection(old, new))
+                .is_some_and(|(old, new)| {
+                    let theme =
+                        old.theme3d_settings().is_some() || new.theme3d_settings().is_some();
+                    let disabled = !h264[*index] && self.media_asset_h264.get(index) == Some(&true);
+                    let over_limit = asset.stream_fps > cfg.default_fps;
+                    same_selection(old, new) && !(theme && (disabled || over_limit))
+                })
                 && self
                     .media_asset_targets
                     .get(index)
@@ -162,7 +187,9 @@ impl ServiceManager {
             hardware_video: cfg.hardware_video,
             theme3d_library: lianli_shared::theme3d::library_folder(&self.config_path),
         });
-        self.ipc.state.lock().telemetry.media_preparation = cfg
+        let mut state = self.ipc.state.lock();
+        let statuses = &mut state.telemetry.media_preparation;
+        *statuses = cfg
             .lcds
             .iter()
             .enumerate()
@@ -177,9 +204,16 @@ impl ServiceManager {
                 } else if preparing.contains(&index) {
                     None
                 } else {
+                    let previous = statuses
+                        .get(&index)
+                        .filter(|_| {
+                            previous_keys.get(index) == self.media_requested_keys.get(index)
+                        })
+                        .and_then(previous_issue);
                     self.media_assets
                         .get(&index)
                         .and_then(|asset| theme_fallback_notice(cfg, asset))
+                        .map(|notice| previous.unwrap_or(notice))
                 };
                 let (error, error_ui) = UiText::split(issue);
                 (
@@ -206,6 +240,7 @@ impl ServiceManager {
                 )
             })
             .collect();
+        drop(state);
         let results = self.media_preparation.poll(&tx);
         self.apply_prepared_results(results);
     }
@@ -944,6 +979,146 @@ mod tests {
         cfg.theme3d = None;
         assert!(reuse_cached(&cfg, &fallback, true));
         assert!(theme_fallback_notice(&cfg, &fallback).is_none());
+    }
+
+    #[test]
+    fn retry_preserves_the_manifest_error_and_opt_out_retires_h264() {
+        let root = tempfile::tempdir().unwrap();
+        let mut service = ServiceManager::new(
+            root.path().join("config.json"),
+            root.path().join("daemon.sock"),
+            lianli_shared::daemon::DaemonMode::User,
+        )
+        .unwrap();
+        let video = root.path().join("managed.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:size=96x48:rate=25",
+                "-vf",
+                "drawbox=x=0:y=0:w=48:h=48:color=red:t=fill",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let lcd = serde_json::from_value(serde_json::json!({
+            "type":"video", "index":0, "path":video, "theme3d":{"theme":"sample"},
+            "orientation":180, "framing":{"zoom":3}
+        }))
+        .unwrap();
+        service.config = Some(lianli_shared::config::AppConfig {
+            lcds: vec![lcd],
+            ..Default::default()
+        });
+        service.media_targets.insert(
+            0,
+            MediaTarget {
+                selection: "index:0".into(),
+                device_id: "1cbe:a068:1-3.2".into(),
+                screen: ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            },
+        );
+        let (tx, _rx) = std::sync::mpsc::channel();
+        service.tx = Some(tx.clone());
+        let prepare = |service: &mut ServiceManager, retry| {
+            service.ipc.state.lock().media_retry_pending = retry;
+            if !retry {
+                service.prepare_media_assets(tx.clone());
+            }
+            service.poll_prepared_media();
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while service.media_preparation.is_busy() && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                service.poll_prepared_media();
+            }
+            assert!(!service.media_preparation.is_busy());
+            service.ipc.state.lock().telemetry.media_preparation[&0].clone()
+        };
+        let missing = prepare(&mut service, false);
+        assert_eq!(missing.error_ui.unwrap().key, "status.media.themeVideoOnly");
+        let fallback = Arc::clone(&service.media_assets[&0]);
+        let dir = root.path().join("3d-themes/sample");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("theme.json"), "{}").unwrap();
+        let error = prepare(&mut service, true).error.unwrap();
+        assert!(error.contains("theme.json"));
+        service
+            .config
+            .as_mut()
+            .unwrap()
+            .lcds
+            .push(config("offline", [1, 2, 3]));
+        assert_eq!(prepare(&mut service, false).error, Some(error));
+        assert!(Arc::ptr_eq(&service.media_assets[&0], &fallback));
+
+        std::fs::write(dir.join("video.h264"), [0, 0, 0, 1]).unwrap();
+        std::fs::write(
+            dir.join("theme.json"),
+            r#"{"version":1,"id":"sample","name":"Sample","fps":25,
+            "video":"video.h264","video_mp4":"video.mp4","preview":"preview.jpg",
+            "labels":[],"units":[],"slots":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            prepare(&mut service, true).state,
+            MediaPreparationState::Ready
+        );
+        assert_eq!(service.media_assets[&0].stream_fps, 25.0);
+        service
+            .config
+            .as_mut()
+            .unwrap()
+            .h264_disabled
+            .insert("usb:1-3.2".into());
+        let plain = prepare(&mut service, false);
+        assert_eq!(
+            plain.error_ui.unwrap().key,
+            "status.media.themeH264Disabled"
+        );
+        assert!(!service.media_asset_h264[&0]);
+        let MediaAssetKind::Video { frames, .. } = &service.media_assets[&0].kind else {
+            panic!("expected ordinary video frames");
+        };
+        let frame = image::load_from_memory(&frames[0]).unwrap().to_rgb8();
+        assert_eq!(frame.dimensions(), (1080, 2288));
+        assert!(frame.get_pixel(540, 100)[0] > 200);
+        assert!(frame.get_pixel(540, 2100)[2] > 200);
+
+        service.config.as_mut().unwrap().h264_disabled.clear();
+        assert_eq!(
+            prepare(&mut service, false).state,
+            MediaPreparationState::Ready
+        );
+        assert!(matches!(
+            service.media_assets[&0].kind,
+            MediaAssetKind::Theme3d { .. }
+        ));
+        std::fs::remove_file(video).unwrap();
+        service
+            .config
+            .as_mut()
+            .unwrap()
+            .h264_disabled
+            .insert("usb:1-3.2".into());
+        assert_eq!(
+            prepare(&mut service, false).state,
+            MediaPreparationState::Failed
+        );
+        assert!(!service.media_assets.contains_key(&0));
+        assert!(service.config.as_ref().unwrap().lcds[0]
+            .theme3d_settings()
+            .is_some());
     }
 
     #[test]
