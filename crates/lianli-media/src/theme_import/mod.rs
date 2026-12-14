@@ -219,6 +219,7 @@ pub fn import(source: &Path, library: &Path) -> Result<ImportReport> {
     let control = PreparationControl::new(false);
     let count = lianli_shared::theme3d::list_themes(library).len();
     for template in templates {
+        let control = control.next_asset();
         control.check()?;
         let Some(id) = template
             .file_stem()

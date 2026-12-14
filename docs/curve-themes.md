@@ -2,7 +2,11 @@
 
 The Curve can play a pre-rendered H.264 video and draw live values over it.
 Each 3D theme supplies the layout and graphics for those readings. The panel
-receives the original video stream and separate transparent overlays.
+receives a video stream and separate transparent overlays. At the native
+rate the daemon streams the original file. A lower **Max FPS Limit** makes
+the daemon prepare a capped copy while preserving the animation speed.
+This takes extra time and temporary space. Frame ranges for hiding readings
+are kept in the library but remain inactive pending protocol verification.
 
 ## Import
 
@@ -25,7 +29,8 @@ The importer reads layout and bitmap data without instantiating .NET objects.
 It restores the first 2 KiB of an obfuscated video, checks the portrait stream
 format, creates a landscape MP4 and preview, and rotates sprites for the panel.
 The library holds up to 64 themes. Import processes at most 512 MiB of source
-video per theme and 2 GiB per batch.
+video per theme and 2 GiB per batch. Each theme has its own preparation
+deadline. Named colors in a bar gradient are unsupported.
 
 ## Service modes
 
@@ -40,10 +45,16 @@ media transfer copies the MP4 only. If the destination library lacks the
 theme, the MP4 can play without its readings. Restore the matching theme
 directory and retry failed media to bring the overlay back.
 
+Turning off **Use H.264** stops native playback and prepares the MP4 as
+ordinary video frames without overlays. If the MP4 is unavailable or exceeds
+the ordinary video limits, the LCD reports a preparation error. The saved
+theme selection remains available when you turn H.264 back on.
+
 ## Hardware checks
 
 Check a theme with live values and one without them. Watch a loop boundary
 and switch to a regular video and a still image. Verify that old values
 clear and the pump and fans remain responsive. Repeat after a daemon restart
-and suspend and resume. Value formatting, digit sizing and frame ranges
-where an overlay should be hidden need confirmation on more hardware.
+and suspend and resume. Check the duration with a lower frame limit and
+the orientation after turning H.264 off and back on. Value formatting and
+digit sizing need confirmation on more hardware.

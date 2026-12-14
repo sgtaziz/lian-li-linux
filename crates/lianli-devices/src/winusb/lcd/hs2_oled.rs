@@ -11,18 +11,10 @@ use super::trait_::{BoxedWinUsbLcd, WinUsbLcd};
 const WRITE_TIMEOUT: Duration = Duration::from_millis(2_000);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const STOP_CLOCK_ACK_POLLS: u32 = 40;
-const NO_HIDDEN_FRAMES: [u8; 32] = [0; 32];
 
 pub struct Hs2OledWinUsbLcd {
     core: WinUsbLcdCore,
     play_tick: u32,
-    hide_frames_sent: [u8; 32],
-}
-
-/// HideShowFrames goes out only in `do_init_with`, so a changed value needs the
-/// init again before the next stream, as L-Connect's theme switch does.
-fn stream_init_needed(initialized: bool, sent: &[u8; 32], wanted: &[u8; 32]) -> bool {
-    !initialized || sent != wanted
 }
 
 impl Hs2OledWinUsbLcd {
@@ -32,11 +24,7 @@ impl Hs2OledWinUsbLcd {
         name: &str,
     ) -> Result<Self> {
         let core = WinUsbLcdCore::open(device, screen, name, WRITE_TIMEOUT, READ_TIMEOUT, true)?;
-        Ok(Self {
-            core,
-            play_tick: 0,
-            hide_frames_sent: [0; 32],
-        })
+        Ok(Self { core, play_tick: 0 })
     }
 
     pub(crate) fn from_shared(
@@ -54,15 +42,10 @@ impl Hs2OledWinUsbLcd {
                 true,
             ),
             play_tick: 0,
-            hide_frames_sent: [0; 32],
         }
     }
 
     fn do_init(&mut self) -> Result<()> {
-        self.do_init_with(self.core.shared_transport().hide_frames())
-    }
-
-    fn do_init_with(&mut self, hide_frames: [u8; 32]) -> Result<()> {
         self.core.init_logging();
         self.core.reset_failure_state();
         self.core.read_firmware();
@@ -72,12 +55,14 @@ impl Hs2OledWinUsbLcd {
 
         self.core.stop_playback()?;
 
+        // Template ranges are preserved on import. Only the zero payload
+        // has a known wire layout.
         let hide_show = self
             .core
             .builder_mut()
-            .hide_show_frames_header_winusb(&hide_frames);
-        self.core.send_command(hide_show, "SetHideShowFrames");
-        self.hide_frames_sent = hide_frames;
+            .hide_show_frames_none_header_winusb();
+        self.core
+            .send_command_checked(hide_show, "SetHideShowFramesNone")?;
 
         let sync = self.core.builder_mut().sync_clock_header_winusb(2);
         self.core.send_command(sync, "SyncClock");
@@ -100,13 +85,6 @@ impl Hs2OledWinUsbLcd {
 
         self.core.query_h264_block();
         self.core.initialized = true;
-        Ok(())
-    }
-
-    fn init_for_stream(&mut self, wanted: [u8; 32]) -> Result<()> {
-        if stream_init_needed(self.core.initialized, &self.hide_frames_sent, &wanted) {
-            self.do_init_with(wanted)?;
-        }
         Ok(())
     }
 
@@ -171,7 +149,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
-        self.init_for_stream(self.core.shared_transport().hide_frames())?;
+        self.initialize()?;
         self.capture_play_tick();
         self.core.apply_stream_fps(fps)?;
         self.core.stream_h264(
@@ -189,9 +167,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
-        // Live streams are never 3D themes. The shared value is left alone so the
-        // daemon stays its only writer and cannot lose a theme's ranges to this thread.
-        self.init_for_stream(NO_HIDDEN_FRAMES)?;
+        self.initialize()?;
         self.capture_play_tick();
         self.core.apply_stream_fps(fps)?;
         self.core
@@ -205,21 +181,4 @@ pub(crate) fn boxed(
     name: &str,
 ) -> Result<BoxedWinUsbLcd> {
     Ok(Box::new(Hs2OledWinUsbLcd::new(device, screen, name)?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::overlay::hide_frames_params;
-    use super::*;
-
-    #[test]
-    fn changed_hide_frames_reinit_once_and_unchanged_values_do_not() {
-        let none = [0u8; 32];
-        let flower = hide_frames_params(&[[150, 308], [455, 569]]);
-        assert!(!stream_init_needed(true, &none, &none));
-        assert!(stream_init_needed(true, &none, &flower));
-        assert!(!stream_init_needed(true, &flower, &flower));
-        assert!(stream_init_needed(true, &flower, &none));
-        assert!(stream_init_needed(false, &none, &none));
-    }
 }

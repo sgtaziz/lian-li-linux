@@ -27,15 +27,21 @@ fn failed(error: impl std::fmt::Display) -> CommandError {
 
 fn target() -> Result<(String, PathBuf), CommandError> {
     if crate::service_operations::active() {
-        return Err(failed("Wait for the service operation to finish."));
+        return Err(CommandError::ui(
+            "Wait for the service operation to finish before importing themes.",
+            UiMessage::new("gui.themeImport.serviceBusy"),
+        ));
     }
-    let data = crate::ipc::request("GetDaemonInfo", Value::Null).map_err(failed)?;
+    let data = crate::ipc::request_expected("GetDaemonInfo", Value::Null, None)?;
     let info: DaemonInfo = serde_json::from_value(data).map_err(failed)?;
-    info.write_guard(env!("CARGO_PKG_VERSION"))
-        .map_err(failed)?;
+    info.checked_write_guard(env!("CARGO_PKG_VERSION"))
+        .map_err(|error| CommandError::ui(error.to_string(), error.message))?;
     let library = library_folder(&info.config_path);
     if info.mode != DaemonMode::User || user_library().as_ref() != Some(&library) {
-        return Err(failed("Import requires the current user's theme library."));
+        return Err(CommandError::ui(
+            "Import requires the current user's theme library.",
+            UiMessage::new("gui.themeImport.userLibraryRequired"),
+        ));
     }
     Ok((info.instance_id, library))
 }
@@ -46,10 +52,16 @@ pub async fn import_curve_themes(
     title: Option<String>,
 ) -> Result<Option<Value>, CommandError> {
     if window.label() != "main" {
-        return Err(failed("Open the theme library in the main window."));
+        return Err(CommandError::ui(
+            "Open the theme library in the main window.",
+            UiMessage::new("gui.themeImport.mainWindowRequired"),
+        ));
     }
     if IMPORTING.swap(true, Ordering::AcqRel) {
-        return Err(failed("A theme import is already in progress."));
+        return Err(CommandError::ui(
+            "A theme import is already in progress.",
+            UiMessage::new("gui.themeImport.alreadyImporting"),
+        ));
     }
     let guard = ImportGuard;
     tauri::async_runtime::spawn_blocking(move || {
@@ -70,8 +82,9 @@ pub async fn import_curve_themes(
         let source = selected.into_path().map_err(failed)?;
         let (instance, library) = target()?;
         if instance != before.0 || library != before.1 {
-            return Err(failed(
+            return Err(CommandError::ui(
                 "The daemon changed. Refresh the library and try again.",
+                UiMessage::new("gui.themeImport.daemonChanged"),
             ));
         }
         let report = lianli_media::theme_import::import(&source, &library).map_err(failed)?;

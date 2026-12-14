@@ -16,7 +16,9 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
@@ -307,8 +309,7 @@ struct SensorList {
     nvidia: NvidiaListing,
 }
 
-/// Only nvidia-smi lists NVIDIA GPUs. It can take seconds and has no timeout
-/// here, so it runs on a thread of its own, never in the overlay worker.
+/// A slow NVIDIA probe must not delay already resolved overlay slots.
 struct NvidiaListing {
     running: Option<Receiver<Vec<SensorInfo>>>,
     next: Option<Instant>,
@@ -328,14 +329,11 @@ impl SensorList {
         }
     }
 
-    fn resolve(&mut self, lookup: &SensorLookup, now: Instant) -> Option<ResolvedSensor> {
-        self.resolve_with(lookup, now, sensor_devices, relist)
-    }
-
     fn resolve_with(
         &mut self,
         lookup: &SensorLookup,
         now: Instant,
+        stop: &Arc<AtomicBool>,
         devices: impl FnOnce() -> Vec<Vec<OsString>>,
         relist: impl FnOnce(&[SensorInfo]) -> Vec<SensorInfo>,
     ) -> Option<ResolvedSensor> {
@@ -345,7 +343,9 @@ impl SensorList {
         if let SensorLookup::Category(category) = lookup {
             // Waiting for the listing keeps the pick preparation makes, which prefers NVIDIA.
             if may_pick_nvidia(*category)
-                && self.refresh_nvidia(now, nvidia_driver_lists_gpus, list_nvidia_gpus)
+                && self.refresh_nvidia(now, nvidia_driver_lists_gpus, || {
+                    list_nvidia_gpus(Arc::clone(stop))
+                })
             {
                 return None;
             }
@@ -397,6 +397,8 @@ impl SensorList {
                 Err(TryRecvError::Disconnected) => {}
             }
             self.nvidia.running = None;
+            // Give the current list a chance even when a retry is already due.
+            return false;
         }
         let listed = self
             .sensors
@@ -430,14 +432,15 @@ fn nvidia_driver_lists_gpus() -> bool {
     std::fs::read_dir("/proc/driver/nvidia/gpus").is_ok_and(|mut gpus| gpus.next().is_some())
 }
 
-fn list_nvidia_gpus() -> Option<Receiver<Vec<SensorInfo>>> {
+fn list_nvidia_gpus(stop: Arc<AtomicBool>) -> Option<Receiver<Vec<SensorInfo>>> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    // Detached: nvidia-smi cannot be interrupted, and the thread holds only its sender.
+    // Detached to keep USB teardown independent. The sensor helper kills and
+    // reaps the process group on overlay stop or its one-second deadline.
     let spawned = std::thread::Builder::new()
         .name("lcd-3d-nvidia".into())
         .spawn(move || {
             let mut sensors = Vec::new();
-            gpu::enumerate_nvidia(&mut sensors);
+            gpu::enumerate_nvidia_cancellable(&mut sensors, &stop);
             let _ = sender.send(sensors);
         });
     match spawned {
@@ -569,7 +572,10 @@ pub struct Theme3dAsset {
     id: String,
     video: PathBuf,
     fps: f32,
-    hide_ranges: Vec<[u32; 2]>,
+    transcode: Option<(
+        crate::TemporaryMedia,
+        lianli_shared::ipc::MediaEncoderStatus,
+    )>,
     slots: Vec<Slot>,
     digits: Option<DigitSprites>,
     sensors: Mutex<Sensors>,
@@ -586,7 +592,6 @@ impl std::fmt::Debug for Theme3dAsset {
             .field("id", &self.id)
             .field("video", &self.video)
             .field("fps", &self.fps)
-            .field("hide_ranges", &self.hide_ranges)
             .field(
                 "metrics",
                 &self
@@ -605,6 +610,14 @@ impl Theme3dAsset {
         settings: Option<&Theme3dSettings>,
         all_sensors: &[SensorInfo],
     ) -> Result<Theme3dAsset, MediaError> {
+        Self::load_with_sensors(theme_json, settings, || all_sensors)
+    }
+
+    pub(crate) fn load_with_sensors<'a>(
+        theme_json: &Path,
+        settings: Option<&Theme3dSettings>,
+        sensors: impl FnOnce() -> &'a [SensorInfo],
+    ) -> Result<Theme3dAsset, MediaError> {
         let manifest = load_manifest(theme_json)
             .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
         if settings.is_some_and(|s| s.theme != manifest.id) {
@@ -619,6 +632,11 @@ impl Theme3dAsset {
             )));
         }
         let sprites = dir.join("sprites");
+        let all_sensors = if manifest.slots.is_empty() {
+            &[][..]
+        } else {
+            sensors()
+        };
         let now = Instant::now();
         let (slots, slot_sensors): (Vec<Slot>, Vec<SlotSensor>) = manifest
             .slots
@@ -642,7 +660,7 @@ impl Theme3dAsset {
             id: manifest.id,
             video,
             fps: manifest.fps,
-            hide_ranges: manifest.hide_ranges,
+            transcode: None,
             slots,
             digits,
             sensors: Mutex::new(Sensors {
@@ -656,12 +674,39 @@ impl Theme3dAsset {
         &self.video
     }
 
-    pub fn fps(&self) -> f32 {
-        self.fps
+    pub(crate) fn limit_fps(
+        &mut self,
+        max_fps: f32,
+        screen: &lianli_shared::screen::ScreenInfo,
+        control: &crate::PreparationControl,
+    ) -> Result<(), MediaError> {
+        let target = crate::video::h264::frame_rate(max_fps.min(self.fps), screen) as f32;
+        if target >= self.fps {
+            return Ok(());
+        }
+        // Lowering only the panel rate would slow the clip. Use the raw stream
+        // from this manifest even when managed storage holds an older MP4.
+        let (path, temp, fps, encoder) = crate::video::h264::encode_file(
+            &self.video,
+            target,
+            0.0,
+            &Default::default(),
+            screen,
+            control,
+            Some(self.fps),
+        )?;
+        self.transcode = Some((temp, encoder));
+        self.video = path;
+        self.fps = fps;
+        Ok(())
     }
 
-    pub fn hide_ranges(&self) -> &[[u32; 2]] {
-        &self.hide_ranges
+    pub fn encoder_status(&self) -> Option<lianli_shared::ipc::MediaEncoderStatus> {
+        self.transcode.as_ref().map(|(_, encoder)| encoder.clone())
+    }
+
+    pub fn fps(&self) -> f32 {
+        self.fps
     }
 
     pub fn has_overlay(&self) -> bool {
@@ -669,8 +714,14 @@ impl Theme3dAsset {
     }
 
     pub fn read_values(&self) -> Vec<Option<f32>> {
+        self.read_values_cancellable(&Arc::default())
+    }
+
+    pub fn read_values_cancellable(&self, stop: &Arc<AtomicBool>) -> Vec<Option<f32>> {
         let now = Instant::now();
-        self.read_values_at(now, |list, lookup| list.resolve(lookup, now))
+        self.read_values_at(now, |list, lookup| {
+            list.resolve_with(lookup, now, stop, sensor_devices, relist)
+        })
     }
 
     fn read_values_at(
@@ -700,11 +751,22 @@ impl Theme3dAsset {
         };
         resolved
             .iter()
-            .map(|sensor| {
-                sensor
-                    .as_ref()
-                    .and_then(|sensor| read_sensor_value(sensor).ok())
-                    .filter(|value| value.is_finite())
+            .enumerate()
+            .map(|(index, sensor)| {
+                let sensor = sensor.as_ref()?;
+                let reading = read_sensor_value(sensor);
+                if let (Err(_), ResolvedSensor::SysfsFile { path, .. }) = (&reading, sensor) {
+                    if matches!(path.try_exists(), Ok(false)) {
+                        let mut sensors = self.sensors.lock();
+                        let slot = &mut sensors.slots[index];
+                        if matches!(&slot.resolved, Some(ResolvedSensor::SysfsFile { path: current, .. }) if path == current) {
+                            slot.resolved = None;
+                            slot.retry_at = Some(now + SENSOR_RETRY);
+                            sensors.list.devices = None;
+                        }
+                    }
+                }
+                reading.ok().filter(|value| value.is_finite())
             })
             .collect()
     }
@@ -851,22 +913,19 @@ mod tests {
                 Theme3dAsset::load(&themes.join(theme).join("theme.json"), None, &[]).unwrap();
             let rendered = render(&asset, &[Some(*value)]);
             let golden = image::open(&golden_path).unwrap().to_rgba8();
+            assert_eq!(golden.dimensions(), rendered.dimensions(), "{theme}");
             let differing = rendered
                 .pixels()
                 .zip(golden.pixels())
                 .filter(|(a, b)| pixels_differ(a, b))
                 .count();
-            let percent = differing as f64 * 100.0 / (1080.0 * 2288.0);
+            let percent = differing as f64 * 100.0 / (rendered.width() * rendered.height()) as f64;
             eprintln!("{theme} {value}: {differing} pixels differ ({percent:.4}%)");
-            if percent > 0.5 {
-                let out = std::env::temp_dir().join(format!("theme3d-{theme}-rendered.png"));
-                rendered.save(&out).unwrap();
-                panic!(
-                    "{theme}: {percent:.3}% of pixels differ from {}; rendered overlay saved to {}",
-                    golden_path.display(),
-                    out.display()
-                );
-            }
+            assert!(
+                percent <= 0.5,
+                "{theme}: {percent:.3}% of pixels differ from {}",
+                golden_path.display()
+            );
         }
     }
 
@@ -957,7 +1016,14 @@ mod tests {
         std::fs::write(&copy, b"").unwrap();
         let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
         let prepare = |cfg: &LcdConfig, screen: &ScreenInfo| {
-            crate::prepare_theme3d_asset(cfg, library.path(), screen, &[], false)
+            crate::prepare_theme3d_asset(
+                cfg,
+                library.path(),
+                screen,
+                30.0,
+                || panic!("slotless theme probed sensors"),
+                false,
+            )
         };
 
         match prepare(&theme_entry("3D9tech", &copy), &curve).unwrap() {
@@ -989,6 +1055,73 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("HydroShift II OLED Curve"), "{error}");
+    }
+
+    #[test]
+    fn lower_fps_caps_retime_the_stream_and_retain_it_until_the_asset_is_dropped() {
+        let library = tempfile::tempdir().unwrap();
+        let theme = library.path().join("t");
+        std::fs::create_dir(&theme).unwrap();
+        std::fs::write(theme.join("theme.json"), MANIFEST).unwrap();
+        let raw = theme.join("video.h264");
+        let managed = theme.join("video.mp4");
+        std::fs::write(&managed, b"unused managed copy").unwrap();
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x96:rate=25",
+                "-frames:v",
+                "5",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-bf",
+                "0",
+            ])
+            .arg(&raw)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let cfg = theme_entry("t", &managed);
+        let curve = lianli_shared::screen::ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let crate::MediaAssetKind::Theme3d { asset } = crate::prepare_theme3d_asset(
+            &cfg,
+            library.path(),
+            &curve,
+            15.0,
+            || panic!("slotless theme probed sensors"),
+            false,
+        )
+        .unwrap() else {
+            panic!("lost native theme")
+        };
+        assert_eq!(asset.fps(), 15.0);
+        assert!(asset.encoder_status().is_some());
+        let encoded = asset.video_path().to_owned();
+        assert_ne!(encoded, raw);
+        let probe = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-count_frames",
+                "-show_entries",
+                "stream=width,height,nb_read_frames",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&encoded)
+            .output()
+            .unwrap();
+        assert!(probe.status.success());
+        assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "1080,2288,3");
+        drop(asset);
+        assert!(raw.exists());
+        assert!(!encoded.exists());
     }
 
     #[test]
@@ -1088,7 +1221,7 @@ mod tests {
             id: "t".into(),
             video: PathBuf::new(),
             fps: 25.0,
-            hide_ranges: Vec::new(),
+            transcode: None,
             slots,
             digits: None,
             sensors: Mutex::new(Sensors {
@@ -1128,6 +1261,37 @@ mod tests {
         assert_eq!(read(4_000, true), vec![Some(42.0), None]);
         assert_eq!(read(10_000, true), vec![Some(42.0), None]);
         assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn a_removed_hwmon_path_is_resolved_again_after_retry() {
+        let prepared = Instant::now();
+        let asset = asset_with_lookups(
+            vec![Some(SensorLookup::Category(SensorCategory::GpuTemp))],
+            prepared,
+        );
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("hwmon4");
+        let new = root.path().join("hwmon7");
+        std::fs::write(&old, "40000").unwrap();
+        let read = |secs, sensor: &Path| {
+            asset.read_values_at(prepared + Duration::from_secs(secs), |_, _| {
+                Some(ResolvedSensor::SysfsFile {
+                    path: sensor.to_owned(),
+                    divider: 1000,
+                })
+            })
+        };
+        assert_eq!(read(2, &old), [Some(40.0)]);
+        std::fs::remove_file(old).unwrap();
+        std::fs::write(&new, "42000").unwrap();
+        assert_eq!(read(3, &new), [None]);
+        assert_eq!(read(4, &new), [None]);
+        assert_eq!(read(5, &new), [Some(42.0)]);
+        std::fs::write(&new, "temporary read error").unwrap();
+        assert_eq!(read(6, &new), [None]);
+        std::fs::write(&new, "43000").unwrap();
+        assert_eq!(read(7, &new), [Some(43.0)]);
     }
 
     #[test]
@@ -1241,6 +1405,16 @@ mod tests {
     }
 
     #[test]
+    fn failed_gpu_probe_yields_to_current_list_even_when_retry_is_due() {
+        let mut list = SensorList::new(&[]);
+        let at = Instant::now();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(list.refresh_nvidia(at, || true, || Some(receiver)));
+        sender.send(Vec::new()).unwrap();
+        assert!(!list.refresh_nvidia(at + SENSOR_RETRY, || true, || panic!("blocked retry")));
+    }
+
+    #[test]
     fn nvidia_listings_that_find_no_gpu_wait_twice_as_long_each_time() {
         let mut list = SensorList::new(&[]);
         let starts = std::cell::Cell::new(0);
@@ -1293,7 +1467,7 @@ mod tests {
         let mut list = SensorList::new(&[]);
         let mut retry = |seconds, devices: Vec<Vec<OsString>>, listed: Vec<SensorInfo>| {
             slot.current(at(seconds), |lookup| {
-                list.resolve_with(lookup, at(seconds), || devices, |_| listed)
+                list.resolve_with(lookup, at(seconds), &Arc::default(), || devices, |_| listed)
             })
         };
 
@@ -1325,6 +1499,7 @@ mod tests {
             list.resolve_with(
                 &picked,
                 now,
+                &Arc::default(),
                 || devices,
                 |_| {
                     relists.set(relists.get() + 1);

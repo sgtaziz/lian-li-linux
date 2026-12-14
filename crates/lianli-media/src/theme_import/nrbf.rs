@@ -359,6 +359,15 @@ fn simplify(class: &str, mut fields: Map<String, Value>) -> Result<Value> {
         return Ok(Value::Object(dict));
     }
     if class == "System.Drawing.Color" {
+        // Named colors store a zero placeholder in value. Defer rejection
+        // until a rendered element actually needs the color.
+        const ARGB_VALID: u64 = 2;
+        if fields
+            .get("state")
+            .is_some_and(|state| state.as_u64() != Some(ARGB_VALID))
+        {
+            return Ok(serde_json::json!({ "$unsupportedColor": true }));
+        }
         let argb = fields
             .get("value")
             .and_then(Value::as_i64)
@@ -398,6 +407,22 @@ mod tests {
         let (value, blobs) = parse(&bytes).unwrap();
         assert_eq!(value["$bitmap"], 0);
         assert_eq!(blobs, [vec![7, 8, 9]]);
+    }
+
+    #[test]
+    fn named_colors_remain_distinct_from_explicit_black() {
+        let mut fields = Map::new();
+        fields.insert("state".into(), 1.into());
+        fields.insert("knownColor".into(), 141.into());
+        fields.insert("value".into(), 0.into());
+        let named = simplify("System.Drawing.Color", fields.clone()).unwrap();
+        assert_eq!(named["$unsupportedColor"], true);
+        assert!(named.get("argb").is_none());
+        fields.insert("state".into(), 2.into());
+        fields.insert("knownColor".into(), 0.into());
+        fields.insert("value".into(), 0xff000000u32.into());
+        let black = simplify("System.Drawing.Color", fields).unwrap();
+        assert_eq!(black["argb"], 0xff000000u32);
     }
 
     #[test]

@@ -9,6 +9,11 @@ export default {
   },
   themeImport: {
     failed: "Could not import 3D themes. {error}",
+    serviceBusy: "Wait for the service operation to finish before importing themes.",
+    userLibraryRequired: "Import requires the current user's theme library.",
+    mainWindowRequired: "Open the theme library in the main window.",
+    alreadyImporting: "A theme import is already in progress.",
+    daemonChanged: "The daemon changed. Refresh the library and try again.",
   },
   ipc: {
     connectFailed: "cannot connect to daemon at {path}: {error}",

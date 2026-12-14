@@ -204,8 +204,7 @@ pub struct LcdLink<B = RusbBulk> {
     pending: Mutex<Vec<PendingCmd>>,
     telemetry_requested: Mutex<Option<Instant>>,
     stream_telemetry: Mutex<Option<crate::winusb::h2_aio::H2Params>>,
-    overlay: OverlaySlot,
-    hide_frames: Mutex<[u8; 32]>,
+    pub(super) overlay: Mutex<OverlaySlot>,
 }
 
 impl<B: LcdBulk> LcdLink<B> {
@@ -223,8 +222,7 @@ impl<B: LcdBulk> LcdLink<B> {
             pending: Mutex::new(Vec::new()),
             telemetry_requested: Mutex::new(None),
             stream_telemetry: Mutex::new(None),
-            overlay: OverlaySlot::default(),
-            hide_frames: Mutex::new([0; 32]),
+            overlay: Mutex::default(),
         }
     }
 
@@ -598,29 +596,6 @@ impl<B: LcdBulk> LcdLink<B> {
             .filter(|c| c.play_safe)
             .map(|c| c.queued_at.elapsed())
             .max()
-    }
-
-    /// Latest wins: an overlay the stream thread has not sent yet is replaced.
-    pub fn queue_overlay(&self, packets: Vec<Vec<u8>>) {
-        self.overlay.put(packets);
-    }
-
-    /// HideShowFrames parameters, sent at the next HS2 init rather than
-    /// immediately. All zero means no hidden frames.
-    pub fn set_hide_frames(&self, params: [u8; 32]) {
-        *self.hide_frames.lock() = params;
-    }
-
-    pub(crate) fn hide_frames(&self) -> [u8; 32] {
-        *self.hide_frames.lock()
-    }
-
-    pub(crate) fn take_due_overlay(&self, now: Instant) -> Option<Vec<Vec<u8>>> {
-        self.overlay.take_due(now)
-    }
-
-    pub(crate) fn clear_overlay(&self) {
-        self.overlay.clear();
     }
 }
 
@@ -1094,18 +1069,21 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     }
 
     pub(crate) fn send_command(&mut self, header: Vec<u8>, label: &str) {
+        if let Err(error) = self.send_command_checked(header, label) {
+            warn!("{error:#}");
+        }
+    }
+
+    pub(crate) fn send_command_checked(&mut self, header: Vec<u8>, label: &str) -> Result<()> {
         if let Err(e) = self.exchange(&header, label) {
             warn!("{label} write failed: {e}");
-            if let Err(rec_err) = self.try_recover(None) {
-                warn!("{label} recovery skipped: {rec_err}");
-                return;
-            }
-            if let Err(e2) = self.exchange(&header, label) {
-                warn!("{label} write retry failed: {e2}");
-                return;
-            }
+            self.try_recover(None)
+                .with_context(|| format!("{label} recovery failed"))?;
+            self.exchange(&header, label)
+                .with_context(|| format!("{label} write retry failed"))?;
         }
         self.note_write_success();
+        Ok(())
     }
 
     /// HydroShift II control-channel init: GetVer, frame rate, SyncClock,
@@ -1476,7 +1454,9 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 Some(level) => {
                     last = Some(level);
                     if self.transport.is_streaming() {
-                        self.flush_overlay()?;
+                        if let Some(stream) = stop {
+                            self.flush_overlay(stream)?;
+                        }
                         self.query_stream_telemetry(level);
                     }
                     std::thread::sleep(WAIT_BUFFER_POLL)
@@ -1548,8 +1528,13 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     /// Overlays skip the buffer-level gate of deferred control commands (see
     /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks
     /// and between QueryBlock polls while the buffer drains.
-    fn flush_overlay(&mut self) -> Result<()> {
-        let Some(packets) = self.transport.take_due_overlay(Instant::now()) else {
+    fn flush_overlay(&mut self, stream: &AtomicBool) -> Result<()> {
+        let pending = self
+            .transport
+            .overlay
+            .lock()
+            .take_due(stream, Instant::now());
+        let Some(packets) = pending else {
             return Ok(());
         };
         let (link, timeout) = (&self.transport, self.write_timeout);
@@ -1726,7 +1711,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 .context("LCD buffer did not drain; stopping H.264 playback")?;
         }
         self.flush_pending_control(Some(level));
-        self.flush_overlay()?;
+        self.flush_overlay(stop)?;
         self.query_stream_telemetry(level);
         Ok(())
     }
@@ -1826,8 +1811,6 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     fn stream_begin(&mut self) {
         self.last_telemetry_query = Some(Instant::now());
         self.telemetry_retry_at = None;
-        // An overlay queued between streams belongs to the previous one.
-        self.transport.clear_overlay();
         self.overlay_failing = false;
         let _bulk = self.transport.lock();
         self.transport.set_streaming(true);
@@ -1854,7 +1837,6 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
             let _bulk = self.transport.lock();
             self.transport.set_streaming(false);
         }
-        self.transport.clear_overlay();
         if !clean || stopped.is_err() || lianli_transport::usb::shutting_down() {
             // Play-safe commands are resent every tick anyway; a queued
             // ring write is kept for the next stream start or the control
@@ -2557,9 +2539,9 @@ mod local_player_tests {
 mod overlay_interruption_tests {
     use super::super::overlay::overlay_packets;
     use super::*;
-    use crate::crypto::{CMD_QUERY_BLOCK, CMD_START_PLAY, CMD_STOP_PLAY};
+    use crate::crypto::{CMD_HIDE_SHOW_FRAMES, CMD_QUERY_BLOCK, CMD_START_PLAY, CMD_STOP_PLAY};
     use des::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
     #[derive(Clone, Copy)]
@@ -2572,6 +2554,7 @@ mod overlay_interruption_tests {
     /// and QueryBlock with the next scripted buffer level.
     struct Panel {
         levels: RefCell<VecDeque<u8>>,
+        hide_failures: Cell<u8>,
         push_png: PushPng,
         replies: RefCell<VecDeque<[u8; 9]>>,
         received: RefCell<Vec<&'static str>>,
@@ -2581,6 +2564,7 @@ mod overlay_interruption_tests {
         fn new(levels: impl IntoIterator<Item = u8>, push_png: PushPng) -> Self {
             Self {
                 levels: RefCell::new(levels.into_iter().collect()),
+                hide_failures: Cell::new(0),
                 push_png,
                 replies: RefCell::default(),
                 received: RefCell::default(),
@@ -2618,7 +2602,8 @@ mod overlay_interruption_tests {
         }
 
         fn clear_halt(&self, _: u8) -> Result<(), TransportError> {
-            panic!("unexpected halt recovery")
+            assert_eq!(self.received.borrow().last(), Some(&"SetHideShowFrames"));
+            Ok(())
         }
 
         fn clear_halts(&self) -> Result<(), TransportError> {
@@ -2633,11 +2618,16 @@ mod overlay_interruption_tests {
             let command = opcode(packet);
             self.received.borrow_mut().push(match command {
                 CMD_START_PLAY => "StartPlay",
+                CMD_HIDE_SHOW_FRAMES => "SetHideShowFrames",
                 CMD_QUERY_BLOCK => "QueryBlock",
                 CMD_GET_H2_PARAMS => "GetH2Params",
                 CMD_STOP_PLAY => "StopPlay",
                 other => panic!("unexpected LCD command {other:#04x}"),
             });
+            if command == CMD_HIDE_SHOW_FRAMES && self.hide_failures.get() != 0 {
+                self.hide_failures.set(self.hide_failures.get() - 1);
+                return Err(rusb::Error::Timeout.into());
+            }
             if matches!(command, CMD_START_PLAY | CMD_QUERY_BLOCK) {
                 if let Some(level) = self.levels.borrow_mut().pop_front() {
                     self.replies
@@ -2686,26 +2676,43 @@ mod overlay_interruption_tests {
         }
     }
 
-    /// A 3D theme stream after its overlay thread queued a PNG.
-    fn streaming_with_overlay(panel: Panel) -> WinUsbLcdCore<Panel> {
-        let mut core = WinUsbLcdCore::from_shared(
+    fn test_core(panel: Panel) -> WinUsbLcdCore<Panel> {
+        WinUsbLcdCore::from_shared(
             Arc::new(LcdLink::new(panel, None)),
             ScreenInfo::HYDROSHIFT2_OLED_CURVE,
             "HydroShift II OLED Curve".into(),
             Duration::from_secs(2),
             Duration::from_millis(200),
             true,
-        );
-        core.stream_begin();
+        )
+    }
+
+    #[test]
+    fn hide_command_retries_once_and_propagates_a_second_write_failure() {
+        for failures in [1, 2] {
+            let panel = Panel::new([], PushPng::SentNothing);
+            panel.hide_failures.set(failures);
+            let mut core = test_core(panel);
+            let header = core.builder_mut().hide_show_frames_none_header_winusb();
+            let result = core.send_command_checked(header, "SetHideShowFramesNone");
+            assert_eq!(result.is_err(), failures == 2);
+            assert_eq!(core.transport.lock().received(), ["SetHideShowFrames"; 2]);
+        }
+    }
+
+    /// A 3D theme stream after its overlay thread queued a PNG.
+    fn streaming_with_overlay(panel: Panel, stop: &Arc<AtomicBool>) -> WinUsbLcdCore<Panel> {
+        let mut core = test_core(panel);
         let overlay = overlay_packets(&mut PacketBuilder::new(), b"png", 30).unwrap();
-        core.transport.queue_overlay(overlay);
+        core.transport.overlay.lock().put(stop, overlay);
+        core.stream_begin();
         core
     }
 
     #[test]
     fn overlay_that_sent_nothing_is_dropped_and_the_stream_goes_on() {
-        let mut core = streaming_with_overlay(Panel::new([2, 2], PushPng::SentNothing));
-        let stop = AtomicBool::new(false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut core = streaming_with_overlay(Panel::new([2, 2], PushPng::SentNothing), &stop);
         for _ in 0..2 {
             core.send_h264_chunk(&[0; 4], false, 1, 0, &stop).unwrap();
         }
@@ -2730,12 +2737,12 @@ mod overlay_interruption_tests {
                 ["StartPlay", "QueryBlock", "FrameRate", "part of PushPng"].as_slice(),
             ),
         ] {
-            let mut core = streaming_with_overlay(Panel::new(levels, PushPng::CutOff));
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut core = streaming_with_overlay(Panel::new(levels, PushPng::CutOff), &stop);
             // The playback latch does not gate GetH2Params, so due telemetry
             // shows any step that runs after the cut-off.
             core.transport.request_stream_telemetry();
             core.last_telemetry_query = None;
-            let stop = AtomicBool::new(false);
             let error = core
                 .send_h264_chunk(&[0; 4], false, 1, 0, &stop)
                 .unwrap_err();
