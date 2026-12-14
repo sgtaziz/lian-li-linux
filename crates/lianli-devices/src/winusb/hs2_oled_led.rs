@@ -14,7 +14,7 @@ use lianli_transport::TransportError;
 use lianli_transport::UsbContext;
 use parking_lot::Mutex;
 use rusb::Device;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -133,6 +133,7 @@ fn rpm_to_output(rpm: u16) -> u16 {
 
 pub struct Hs2OledLedController {
     io: Mutex<LedIo>,
+    generation: u64,
     firmware: Mutex<Option<String>>,
     pump_source: Mutex<Option<bool>>,
 }
@@ -145,7 +146,9 @@ impl Hs2OledLedController {
             .detach_and_configure("HS2 OLED Curve LED")
             .context("configuring HS2 OLED Curve LED MCU")?;
         info!("HS2 OLED Curve LED MCU opened");
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             io: Mutex::new(LedIo {
                 transport,
                 recovery: HaltRecovery::default(),
@@ -156,15 +159,20 @@ impl Hs2OledLedController {
     }
 
     fn send_and_read(&self, tx: &[u8; PACKET_SIZE]) -> Result<[u8; REPLY_SIZE]> {
-        let mut io = self.io.lock();
+        Self::exchange(&mut self.io.lock(), tx)
+    }
+
+    fn exchange(io: &mut LedIo, tx: &[u8; PACKET_SIZE]) -> Result<[u8; REPLY_SIZE]> {
         io.transport.write_full(tx, LCD_WRITE_TIMEOUT)?;
         let mut rx = [0u8; REPLY_SIZE];
         let result = io.read_reply(&mut rx);
         if matches!(tx[0], CMD_GET_VER | CMD_GET_TEMP | CMD_GET_PUMP) {
             let len = result.context("HS2 OLED telemetry read")?;
             anyhow::ensure!(len >= 3, "short HS2 OLED telemetry response");
+        } else if tx[0] == CMD_SET_MOTOR {
+            set_motor_reply(result)?;
         }
-        // The vendor does not define acknowledgement fields for writes.
+        // The vendor does not define acknowledgement fields for other writes.
         Ok(rx)
     }
 
@@ -231,8 +239,30 @@ impl Hs2OledLedController {
         Ok(())
     }
 
-    /// SetMotor (0x50) — motorized angle/Y-position.
+    /// Process-local open number, starting at zero. A new handle can have
+    /// the same device id as a disconnected controller.
+    pub fn motor_generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn set_motor(&self, motor_index: u8, dir: u8, step: u32, speed: u8) -> Result<()> {
+        let busy = self.set_motor_checked(motor_index, dir, step, speed, || Ok(()))?;
+        anyhow::ensure!(busy == 0, "Motor {busy} is busy, move was not accepted");
+        Ok(())
+    }
+
+    /// SetMotor (0x50) moves one axis by relative steps. A nonzero reply
+    /// identifies a busy motor and means this command was dropped.
+    /// The check runs under the LED I/O lock immediately before writing.
+    /// It must not perform I/O or wait on the service loop.
+    pub fn set_motor_checked(
+        &self,
+        motor_index: u8,
+        dir: u8,
+        step: u32,
+        speed: u8,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<u8> {
         let tx = [
             CMD_SET_MOTOR,
             motor_index,
@@ -243,9 +273,13 @@ impl Hs2OledLedController {
             step as u8,
             speed,
         ];
-        self.send_and_read(&tx)?;
-        debug!("HS2 OLED: SetMotor idx={motor_index} dir={dir} step={step} speed={speed}");
-        Ok(())
+        let rx = checked_exchange(&self.io, check, |io| Self::exchange(io, &tx))?;
+        let status = motor_status(motor_index, &rx)?;
+        debug!(
+            "HS2 OLED: SetMotor idx={motor_index} dir={dir} step={step} speed={speed} busy={}",
+            status
+        );
+        Ok(status)
     }
 
     /// StopMotor (0x51).
@@ -283,6 +317,34 @@ impl Hs2OledLedController {
         }
         Ok(())
     }
+}
+
+fn checked_exchange<T, R>(
+    io: &Mutex<T>,
+    check: impl FnOnce() -> Result<()>,
+    exchange: impl FnOnce(&mut T) -> Result<R>,
+) -> Result<R> {
+    let mut guard = io.lock();
+    check()?;
+    exchange(&mut guard)
+}
+
+/// The SetMotor reply says whether the firmware took the move, so without it
+/// the move may or may not be running.
+fn set_motor_reply(read: Result<usize, TransportError>) -> Result<usize> {
+    let len = read.context("SetMotor reply lost, so the outcome of the move is unknown")?;
+    anyhow::ensure!(len >= 2, "Incomplete SetMotor reply, move outcome unknown");
+    Ok(len)
+}
+
+fn motor_status(motor: u8, rx: &[u8; REPLY_SIZE]) -> Result<u8> {
+    anyhow::ensure!(
+        rx[0] == CMD_SET_MOTOR && (rx[1] == 0 || rx[1] == motor),
+        "Unexpected SetMotor reply {:#04x} with status {:#04x} for motor {motor}",
+        rx[0],
+        rx[1]
+    );
+    Ok(rx[1])
 }
 
 fn pump_source_packet(motherboard: bool) -> [u8; PACKET_SIZE] {
@@ -493,6 +555,7 @@ impl crate::registry::DeviceDriver for Hs2OledLedDriver {
         let ctrl =
             std::sync::Arc::new(Hs2OledLedController::new(rusb::Device::clone(&ctx.device))?);
         let firmware = ctrl.read_firmware().ok();
+        register_screen_motor(ctx.device_id().to_string(), &ctrl);
         Ok(crate::registry::OpenedDevice {
             sensors: None,
             id: ctx.device_id(),
@@ -515,6 +578,32 @@ impl crate::registry::DeviceDriver for Hs2OledLedDriver {
     }
 }
 
+/// Opened controllers, so the daemon's screen-motor IPC can reach them.
+static SCREEN_MOTORS: std::sync::Mutex<Vec<(String, std::sync::Weak<Hs2OledLedController>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn register_screen_motor(device_id: String, ctrl: &Arc<Hs2OledLedController>) {
+    let mut motors = SCREEN_MOTORS.lock().unwrap_or_else(|e| e.into_inner());
+    motors.retain(|(id, weak)| *id != device_id && weak.strong_count() > 0);
+    motors.push((device_id, Arc::downgrade(ctrl)));
+}
+
+/// Finds an opened HydroShift II OLED Curve LED controller by device id, or
+/// the only one when `device_id` is `None`.
+pub fn screen_motor(device_id: Option<&str>) -> Option<(String, Arc<Hs2OledLedController>)> {
+    let motors = SCREEN_MOTORS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut alive = motors
+        .iter()
+        .filter_map(|(id, weak)| weak.upgrade().map(|ctrl| (id.clone(), ctrl)));
+    match device_id {
+        Some(wanted) => alive.find(|(id, _)| id == wanted),
+        None => {
+            let first = alive.next()?;
+            alive.next().is_none().then_some(first)
+        }
+    }
+}
+
 fn firmware_text(reply: &[u8; REPLY_SIZE]) -> String {
     if reply[1] < 5 {
         format!("{}.{}", reply[1], reply[2])
@@ -526,11 +615,59 @@ fn firmware_text(reply: &[u8; REPLY_SIZE]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_rgb_packets, firmware_text, pump_source_packet, rpm_to_output, HaltRecovery,
-        CMD_PUSH_RGB, HALT_RECOVERY_INTERVAL, REPLY_SIZE,
+        build_rgb_packets, checked_exchange, firmware_text, pump_source_packet, rpm_to_output,
+        set_motor_reply, HaltRecovery, CMD_PUSH_RGB, HALT_RECOVERY_INTERVAL, REPLY_SIZE,
     };
     use lianli_transport::TransportError;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn rejected_motor_check_runs_under_the_io_lock_before_any_write() {
+        let io = parking_lot::Mutex::new(0);
+        let result = checked_exchange(
+            &io,
+            || {
+                assert!(io.try_lock().is_none());
+                anyhow::bail!("suspended")
+            },
+            |writes| {
+                *writes += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "suspended");
+        assert_eq!(*io.lock(), 0);
+    }
+
+    #[test]
+    fn a_busy_reply_must_identify_the_requested_motor() {
+        let mut rx = [0; REPLY_SIZE];
+        assert!(super::motor_status(1, &rx).is_err());
+        rx[0] = super::CMD_SET_MOTOR;
+        assert_eq!(super::motor_status(1, &rx).unwrap(), 0);
+        rx[1] = 2;
+        assert!(super::motor_status(1, &rx).is_err());
+        assert_eq!(super::motor_status(2, &rx).unwrap(), 2);
+        rx[1] = 3;
+        assert!(super::motor_status(2, &rx).is_err());
+    }
+
+    #[test]
+    fn a_lost_set_motor_reply_leaves_the_outcome_unknown() {
+        let lost = set_motor_reply(Err(TransportError::Usb(rusb::Error::Timeout))).unwrap_err();
+        assert_eq!(
+            lost.to_string(),
+            "SetMotor reply lost, so the outcome of the move is unknown"
+        );
+        assert!(matches!(
+            lost.downcast_ref::<TransportError>(),
+            Some(TransportError::Usb(rusb::Error::Timeout))
+        ));
+        assert!(set_motor_reply(Ok(0)).is_err());
+        assert!(set_motor_reply(Ok(1)).is_err());
+        assert_eq!(set_motor_reply(Ok(2)).unwrap(), 2);
+        assert_eq!(set_motor_reply(Ok(REPLY_SIZE)).unwrap(), REPLY_SIZE);
+    }
 
     #[test]
     fn firmware_text_ignores_bytes_after_the_terminator() {

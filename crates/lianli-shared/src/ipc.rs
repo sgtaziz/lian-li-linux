@@ -8,6 +8,28 @@ use crate::template::{LcdTemplate, SensorBindings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Absolute user units, followed by a dwell once both axes have settled.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenWaypoint {
+    pub angle: f32,
+    pub height: f32,
+    pub hold_ms: u32,
+}
+
+impl ScreenWaypoint {
+    pub const MAX_STEPS: usize = 16;
+
+    pub fn valid_sequence(steps: &[Self]) -> bool {
+        (1..=Self::MAX_STEPS).contains(&steps.len())
+            && steps.iter().all(|step| {
+                (0.0..=45.0).contains(&step.angle)
+                    && (0.0..=100.0).contains(&step.height)
+                    && step.hold_ms <= 30_000
+            })
+    }
+}
+
 /// Requests from GUI to daemon.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
@@ -109,6 +131,29 @@ pub enum IpcRequest {
     SetMbRgbSync {
         device_id: String,
         enabled: bool,
+    },
+    /// Get the tracked tilt and height of the HydroShift II OLED Curve's
+    /// motorised screen. `device_id` may be omitted when there is one.
+    GetScreenPosition {
+        #[serde(default)]
+        device_id: Option<String>,
+    },
+    /// Home both screen motors against their end stops, then move to the
+    /// default height, as L-Connect 3's Position Calibration does.
+    CalibrateScreenPosition {
+        #[serde(default)]
+        device_id: Option<String>,
+    },
+    RunScreenSequence {
+        device_id: String,
+        expected_tilt_steps: u32,
+        expected_height_steps: u32,
+        #[serde(deserialize_with = "crate::serde_limits::screen_steps")]
+        steps: Vec<ScreenWaypoint>,
+    },
+    CancelScreenSequence {
+        device_id: String,
+        run_id: String,
     },
     /// Set fan direction (swap LR/TB) for a device zone.
     SetFanDirection {
@@ -326,7 +371,8 @@ impl IpcRequest {
             | Self::GetManagedMediaReview { .. }
             | Self::StartCatalogReview { .. }
             | Self::GetCatalogReview { .. }
-            | Self::PreviewStateBackup { .. } => true,
+            | Self::PreviewStateBackup { .. }
+            | Self::GetScreenPosition { .. } => true,
             Self::Guarded { .. }
             | Self::StartCatalogRemoval { .. }
             | Self::StartManagedMediaRemoval { .. }
@@ -345,6 +391,9 @@ impl IpcRequest {
             | Self::DeleteRgbPreset { .. }
             | Self::ApplyRgbPreset { .. }
             | Self::SetMbRgbSync { .. }
+            | Self::CalibrateScreenPosition { .. }
+            | Self::RunScreenSequence { .. }
+            | Self::CancelScreenSequence { .. }
             | Self::SetFanDirection { .. }
             | Self::SetRgbConfig { .. }
             | Self::SwitchDisplayMode { .. }
@@ -748,6 +797,63 @@ pub struct LcdBrightnessStatus {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_ui: Option<crate::ui_message::UiMessage>,
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    #[test]
+    fn motion_requires_finite_absolute_targets_and_bounded_holds() {
+        let step = ScreenWaypoint {
+            angle: 45.,
+            height: 100.,
+            hold_ms: 30_000,
+        };
+        assert!(ScreenWaypoint::valid_sequence(&[step; 16]));
+        assert!(!ScreenWaypoint::valid_sequence(&[]));
+        assert!(!ScreenWaypoint::valid_sequence(&[step; 17]));
+        for invalid in [
+            ScreenWaypoint {
+                angle: f32::NAN,
+                ..step
+            },
+            ScreenWaypoint {
+                height: f32::INFINITY,
+                ..step
+            },
+            ScreenWaypoint { angle: -1., ..step },
+            ScreenWaypoint { angle: 46., ..step },
+            ScreenWaypoint {
+                height: 101.,
+                ..step
+            },
+            ScreenWaypoint {
+                hold_ms: 30_001,
+                ..step
+            },
+        ] {
+            assert!(!ScreenWaypoint::valid_sequence(&[step, invalid]));
+        }
+        let request = |count| {
+            serde_json::json!({
+                "method": "RunScreenSequence",
+                "params": {
+                    "device_id": "test", "steps": vec![step; count],
+                    "expected_tilt_steps": 0, "expected_height_steps": 980,
+                },
+            })
+        };
+        assert!(serde_json::from_value::<IpcRequest>(request(17)).is_err());
+        assert!(!serde_json::from_value::<IpcRequest>(request(16))
+            .unwrap()
+            .is_read_only());
+        assert!(!IpcRequest::CancelScreenSequence {
+            device_id: "test".into(),
+            run_id: "1".into(),
+        }
+        .is_read_only());
+    }
 }
 
 #[cfg(test)]

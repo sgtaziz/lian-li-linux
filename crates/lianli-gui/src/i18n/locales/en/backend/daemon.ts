@@ -119,6 +119,9 @@ export default {
     notQueued: "Daemon stopped; startup image was not queued",
     jobNotCurrent: "Startup image job is no longer current",
   },
+  screenMotor: {
+    failed: "Screen motor error: {error}",
+  },
   desktop: {
     notFailed: "The selected desktop display is no longer failed. Refresh its status.",
     retryNotQueued: "The daemon is stopping. Retry was not queued",

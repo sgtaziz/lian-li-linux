@@ -7,6 +7,7 @@ import settings from "./settings";
 import service from "./service";
 import devices from "./devices";
 import lcd from "./lcd";
+import motion from "./motion";
 import fans from "./fans";
 import rgb from "./rgb";
 import editor from "./editor";
@@ -22,6 +23,7 @@ const messages: typeof en = {
   service,
   devices,
   lcd,
+  motion,
   fans,
   rgb,
   editor,

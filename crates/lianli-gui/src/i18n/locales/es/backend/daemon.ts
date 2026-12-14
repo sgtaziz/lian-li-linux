@@ -135,6 +135,9 @@ const messages: typeof en = {
     notQueued: "El daemon se detuvo; la imagen de inicio no se puso en cola",
     jobNotCurrent: "La tarea de imagen de inicio ya no es la actual",
   },
+  screenMotor: {
+    failed: "Error del motor de la pantalla: {error}",
+  },
   desktop: {
     notFailed: "La pantalla de escritorio seleccionada ya no está en estado de error. Actualiza su estado.",
     retryNotQueued: "El daemon se está deteniendo. El reintento no se puso en cola",

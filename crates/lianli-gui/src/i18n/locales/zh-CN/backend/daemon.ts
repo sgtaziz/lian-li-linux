@@ -121,6 +121,9 @@ const messages: typeof en = {
     notQueued: "守护进程已停止，启动画面未加入队列",
     jobNotCurrent: "该启动画面任务已不是当前任务",
   },
+  screenMotor: {
+    failed: "屏幕电机错误：{error}",
+  },
   desktop: {
     notFailed: "所选桌面显示已不再处于失败状态。请刷新其状态。",
     retryNotQueued: "守护进程正在停止，重试未加入队列",

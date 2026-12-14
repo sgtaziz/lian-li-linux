@@ -37,6 +37,8 @@ The interface follows your desktop's accent color and light or dark preference. 
   port or fan its own Curve, Fixed or Off mode. Motherboard mode applies to the whole group.
 - **AIO coolers.** Control pump and radiator fan speeds, and choose the sensor readouts,
   theme and colors shown on AIO screens.
+- **Screen motion.** [Plan and preview movements](docs/curve-motion.md) on a
+  HydroShift II OLED Curve. Read the calibration and clearance warnings first.
 - **LCD screens.** Show images, GIFs, videos, solid colors, sensor gauges or custom
   templates, with live previews, framing, brightness and rotation.
 - **Lighting.** Hardware and software RGB effects per zone, presets, direct per-LED
