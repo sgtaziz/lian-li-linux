@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { watch } from "vue";
+import { useMessage } from "naive-ui";
+import { backendText } from "@/utils/backendText";
 import { useRoute } from "vue-router";
 import { useTranslate } from "@/i18n";
 import { useMotionStore } from "@/stores/motion";
@@ -6,6 +9,17 @@ import { useMotionStore } from "@/stores/motion";
 const route = useRoute();
 const motion = useMotionStore();
 const t = useTranslate();
+const message = useMessage();
+
+watch(() => motion.error, failure => {
+  if (failure && route.name !== "motion") message.error(failure);
+}, { flush: "sync" });
+
+watch(() => motion.status?.last_error, failure => {
+  if (failure && route.name !== "motion") {
+    message.error(backendText(failure, motion.status?.last_error_ui));
+  }
+}, { flush: "sync" });
 </script>
 
 <template>

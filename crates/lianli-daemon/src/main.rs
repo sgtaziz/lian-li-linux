@@ -181,7 +181,7 @@ fn main() -> anyhow::Result<()> {
         lianli_shared::daemon::DaemonMode::User
     };
     let mut manager = service::ServiceManager::new(config, socket, mode)?;
-    manager.set_ownership_lock(pidlock.identity()?);
+    manager.set_ownership_lock(pidlock.identity()?, pidlock.owners.clone());
     manager.set_service_invocation(cli.service_invocation);
     let restart = manager.run(&signals)?;
 

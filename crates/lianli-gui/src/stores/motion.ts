@@ -97,7 +97,10 @@ export const useMotionStore = defineStore("motion", () => {
         if (result.device_id !== id) throw new Error(tr("motion.changed"));
         status.value = result;
         recoveryReads = result.moving ? 3 : 0;
-        if (!result.supports_sequences || result.last_error || (!result.moving && !pose.value)) armed.value = false;
+        if (!result.supports_sequences || result.last_error || (!result.moving && !pose.value)) {
+          if (armed.value && !result.last_error) error.value = tr("motion.changed");
+          armed.value = false;
+        }
       })
       .catch(e => {
         if (generation !== epoch.value) return;
@@ -114,11 +117,12 @@ export const useMotionStore = defineStore("motion", () => {
   }
 
   watch([device, instance, () => daemon.socketPath], () => {
+    const interrupted = armed.value || pending.value || status.value?.moving;
     epoch.value++;
     armed.value = false;
     status.value = undefined;
     recoveryReads = 0;
-    error.value = "";
+    error.value = interrupted ? tr("motion.changed") : "";
     clearTimeout(timer);
     if (planning.value) void refresh();
   }, { flush: "sync" });
@@ -151,7 +155,11 @@ export const useMotionStore = defineStore("motion", () => {
       if (generation !== epoch.value || !current?.supports_sequences || current.moving ||
           origin.value !== start || previewing.value ||
           (action !== "calibrate" && (!pose.value || current.last_error))) {
-        throw new Error(error.value || tr("motion.changed"));
+        if (generation === epoch.value) {
+          armed.value = false;
+          if (!error.value && !current?.last_error) error.value = tr("motion.changed");
+        }
+        return;
       }
       if (action === "arm") {
         armed.value = edits === version && bound.value.length > 0;

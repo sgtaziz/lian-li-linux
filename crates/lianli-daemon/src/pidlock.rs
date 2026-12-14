@@ -9,6 +9,26 @@ use tracing::{info, warn};
 
 pub struct PidLock {
     file: File,
+    pub owners: Option<OwnerChange>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OwnerChange {
+    pub previous: String,
+    pub current: String,
+}
+
+// Each owner rewrites its PID under the exclusive lock. The file's change
+// time distinguishes intervening owners even if they use another config.
+fn owner_stamp(file: &File) -> Option<String> {
+    let m = file.metadata().ok()?;
+    Some(format!(
+        "{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
 }
 
 #[derive(Debug)]
@@ -24,9 +44,9 @@ impl PidLock {
             bail!("Cannot verify host-wide daemon ownership from this container. Use the documented Distrobox host integration: https://github.com/sgtaziz/lian-li-linux/blob/main/docs/service-modes.md");
         };
         match lock_pidfile(&path) {
-            Ok(file) => {
+            Ok(lock) => {
                 info!("Acquired shared daemon lock at {}", path.display());
-                Ok(Self { file })
+                Ok(lock)
             }
             Err(LockFailure::HeldByAnother(pid)) => bail!(
                 "Another lianli-daemon holds {} (reported PID {}). Stop the active daemon before switching service modes.",
@@ -48,7 +68,7 @@ impl PidLock {
     }
 }
 
-fn lock_pidfile(path: &Path) -> std::result::Result<File, LockFailure> {
+fn lock_pidfile(path: &Path) -> std::result::Result<PidLock, LockFailure> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -89,16 +109,24 @@ fn lock_pidfile(path: &Path) -> std::result::Result<File, LockFailure> {
         ));
     }
 
+    let before = owner_stamp(&file);
     let mut record_pid = || -> std::io::Result<()> {
         file.seek(SeekFrom::Start(0))?;
         file.set_len(0)?;
         writeln!(file, "{}", std::process::id())?;
         Ok(())
     };
-    if let Err(error) = record_pid() {
-        warn!("Daemon lock acquired, but recording its PID failed: {error}");
-    }
-    Ok(file)
+    let owners = match record_pid() {
+        Ok(()) => before
+            .zip(owner_stamp(&file))
+            .filter(|(previous, current)| previous != current)
+            .map(|(previous, current)| OwnerChange { previous, current }),
+        Err(error) => {
+            warn!("Daemon lock acquired, but recording its PID failed: {error}");
+            None
+        }
+    };
+    Ok(PidLock { file, owners })
 }
 
 #[cfg(test)]
@@ -110,9 +138,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("lock");
         std::fs::write(&path, "").unwrap();
-        let held = PidLock {
-            file: lock_pidfile(&path).unwrap(),
-        };
+        let held = lock_pidfile(&path).unwrap();
         let original = held.identity().unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "123").unwrap();

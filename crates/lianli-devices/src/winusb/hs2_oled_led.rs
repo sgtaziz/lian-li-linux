@@ -2,14 +2,15 @@
 //!
 //! Separate microcontroller from the LCD MCU — handles pump PWM, motor,
 //! RGB, and telemetry via 8-byte unencrypted bulk packets.
-//!
+pub mod motor;
+
 use crate::traits::{AioDevice, FanDevice, RgbDevice, RgbFrameDelivery};
 use anyhow::{Context, Result};
 use lianli_shared::rgb::{
     RgbEffect, RgbMode, RgbPlaybackTiming, RgbRenderFamily, RgbRenderProfile, RgbZoneInfo,
 };
-use lianli_shared::ui_message::UiMessage;
-use lianli_transport::usb::{RusbBulk, EP_IN, LCD_WRITE_TIMEOUT, SHUTTING_DOWN};
+use lianli_shared::ui_message::{UiError, UiMessage};
+use lianli_transport::usb::{with_teardown_io, RusbBulk, EP_IN, LCD_WRITE_TIMEOUT, SHUTTING_DOWN};
 use lianli_transport::TransportError;
 use lianli_transport::UsbContext;
 use parking_lot::Mutex;
@@ -53,7 +54,16 @@ struct LedIo {
 }
 
 impl LedIo {
-    fn read_reply(&mut self, rx: &mut [u8; REPLY_SIZE]) -> Result<usize, TransportError> {
+    fn read_reply(
+        &mut self,
+        command: u8,
+        rx: &mut [u8; REPLY_SIZE],
+    ) -> Result<usize, TransportError> {
+        // A signal can stop ordinary I/O just after SetMotor was written.
+        // Permit only its reply, never another write or halt recovery.
+        if command == CMD_SET_MOTOR {
+            return with_teardown_io(REPLY_TIMEOUT, || self.transport.read(rx, REPLY_TIMEOUT));
+        }
         let result = self.transport.read(rx, REPLY_TIMEOUT);
         if let Err(error) = &result {
             if self.recovery.should_attempt(
@@ -134,12 +144,15 @@ fn rpm_to_output(rpm: u16) -> u16 {
 pub struct Hs2OledLedController {
     io: Mutex<LedIo>,
     generation: u64,
+    connection: Option<String>,
     firmware: Mutex<Option<String>>,
     pump_source: Mutex<Option<bool>>,
 }
 
 impl Hs2OledLedController {
     pub fn new(device: Device<UsbContext>) -> Result<Self> {
+        let (bus, address) = (device.bus_number(), device.address());
+        let before = motor::connection(bus, address);
         let mut transport =
             RusbBulk::open_device(device).context("opening HS2 OLED Curve LED MCU")?;
         transport
@@ -149,6 +162,7 @@ impl Hs2OledLedController {
         static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            connection: before.filter(|id| motor::connection(bus, address).as_ref() == Some(id)),
             io: Mutex::new(LedIo {
                 transport,
                 recovery: HaltRecovery::default(),
@@ -163,9 +177,14 @@ impl Hs2OledLedController {
     }
 
     fn exchange(io: &mut LedIo, tx: &[u8; PACKET_SIZE]) -> Result<[u8; REPLY_SIZE]> {
-        io.transport.write_full(tx, LCD_WRITE_TIMEOUT)?;
+        if tx[0] == CMD_SET_MOTOR {
+            io.transport
+                .write_full_until(tx, Instant::now() + LCD_WRITE_TIMEOUT)?;
+        } else {
+            io.transport.write_full(tx, LCD_WRITE_TIMEOUT)?;
+        }
         let mut rx = [0u8; REPLY_SIZE];
-        let result = io.read_reply(&mut rx);
+        let result = io.read_reply(tx[0], &mut rx);
         if matches!(tx[0], CMD_GET_VER | CMD_GET_TEMP | CMD_GET_PUMP) {
             let len = result.context("HS2 OLED telemetry read")?;
             anyhow::ensure!(len >= 3, "short HS2 OLED telemetry response");
@@ -245,8 +264,20 @@ impl Hs2OledLedController {
         self.generation
     }
 
+    /// Identity of the continuous USB attachment, unavailable if the
+    /// node could not be verified across open. Keep this value private.
+    pub fn motor_connection(&self) -> Option<&str> {
+        self.connection.as_deref()
+    }
+
     pub fn set_motor(&self, motor_index: u8, dir: u8, step: u32, speed: u8) -> Result<()> {
-        let busy = self.set_motor_checked(motor_index, dir, step, speed, || Ok(()))?;
+        let mv = motor::Move {
+            motor: motor_index,
+            dir,
+            steps: step,
+            speed,
+        };
+        let busy = self.set_motor_checked(mv, || Ok(()))?;
         anyhow::ensure!(busy == 0, "Motor {busy} is busy, move was not accepted");
         Ok(())
     }
@@ -254,31 +285,17 @@ impl Hs2OledLedController {
     /// SetMotor (0x50) moves one axis by relative steps. A nonzero reply
     /// identifies a busy motor and means this command was dropped.
     /// The check runs under the LED I/O lock immediately before writing.
-    /// It must not perform I/O or wait on the service loop.
-    pub fn set_motor_checked(
+    /// It must not perform I/O or wait on the service loop. Its returned
+    /// guard is held through the reply so shutdown can drain this exchange.
+    pub fn set_motor_checked<G>(
         &self,
-        motor_index: u8,
-        dir: u8,
-        step: u32,
-        speed: u8,
-        check: impl FnOnce() -> Result<()>,
+        mv: motor::Move,
+        check: impl FnOnce() -> Result<G>,
     ) -> Result<u8> {
-        let tx = [
-            CMD_SET_MOTOR,
-            motor_index,
-            dir,
-            (step >> 24) as u8,
-            (step >> 16) as u8,
-            (step >> 8) as u8,
-            step as u8,
-            speed,
-        ];
+        let tx = mv.packet();
         let rx = checked_exchange(&self.io, check, |io| Self::exchange(io, &tx))?;
-        let status = motor_status(motor_index, &rx)?;
-        debug!(
-            "HS2 OLED: SetMotor idx={motor_index} dir={dir} step={step} speed={speed} busy={}",
-            status
-        );
+        let status = motor_status(mv.motor(), &rx)?;
+        debug!("HS2 OLED: SetMotor {mv:?} busy={status}");
         Ok(status)
     }
 
@@ -313,36 +330,46 @@ impl Hs2OledLedController {
                 .with_context(|| format!("HS2 OLED LED: write RGB chunk {chunk}"))?;
             let mut rx = [0u8; REPLY_SIZE];
             // The vendor does not define acknowledgement fields for writes.
-            let _ = io.read_reply(&mut rx);
+            let _ = io.read_reply(CMD_PUSH_RGB, &mut rx);
         }
         Ok(())
     }
 }
 
-fn checked_exchange<T, R>(
+fn checked_exchange<T, G, R>(
     io: &Mutex<T>,
-    check: impl FnOnce() -> Result<()>,
+    check: impl FnOnce() -> Result<G>,
     exchange: impl FnOnce(&mut T) -> Result<R>,
 ) -> Result<R> {
     let mut guard = io.lock();
-    check()?;
+    let _in_flight = check()?;
     exchange(&mut guard)
 }
 
 /// The SetMotor reply says whether the firmware took the move, so without it
 /// the move may or may not be running.
 fn set_motor_reply(read: Result<usize, TransportError>) -> Result<usize> {
-    let len = read.context("SetMotor reply lost, so the outcome of the move is unknown")?;
-    anyhow::ensure!(len >= 2, "Incomplete SetMotor reply, move outcome unknown");
+    let len = read.context(unknown_outcome(
+        "SetMotor reply lost, so the outcome of the move is unknown",
+    ))?;
+    anyhow::ensure!(
+        len >= 2,
+        unknown_outcome("Incomplete SetMotor reply, move outcome unknown")
+    );
     Ok(len)
+}
+
+fn unknown_outcome(english: impl Into<String>) -> UiError {
+    UiError::new(UiMessage::new("daemon.screenMotor.unknownOutcome"), english)
 }
 
 fn motor_status(motor: u8, rx: &[u8; REPLY_SIZE]) -> Result<u8> {
     anyhow::ensure!(
         rx[0] == CMD_SET_MOTOR && (rx[1] == 0 || rx[1] == motor),
-        "Unexpected SetMotor reply {:#04x} with status {:#04x} for motor {motor}",
-        rx[0],
-        rx[1]
+        unknown_outcome(format!(
+            "Unexpected SetMotor reply {:#04x} with status {:#04x} for motor {motor}",
+            rx[0], rx[1]
+        ))
     );
     Ok(rx[1])
 }
@@ -626,7 +653,7 @@ mod tests {
         let io = parking_lot::Mutex::new(0);
         let result = checked_exchange(
             &io,
-            || {
+            || -> anyhow::Result<()> {
                 assert!(io.try_lock().is_none());
                 anyhow::bail!("suspended")
             },
@@ -637,6 +664,24 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().to_string(), "suspended");
         assert_eq!(*io.lock(), 0);
+    }
+
+    #[test]
+    fn shutdown_waits_through_a_motor_exchange_even_if_the_reply_fails() {
+        let io = parking_lot::Mutex::new(());
+        let in_flight = parking_lot::Mutex::new(());
+        let result = checked_exchange(
+            &io,
+            || Ok(in_flight.lock()),
+            |_| -> anyhow::Result<()> {
+                assert!(in_flight.try_lock().is_none());
+                assert!(io.try_lock().is_none());
+                anyhow::bail!("reply lost")
+            },
+        );
+        assert!(result.is_err());
+        assert!(in_flight.try_lock().is_some());
+        assert!(io.try_lock().is_some());
     }
 
     #[test]

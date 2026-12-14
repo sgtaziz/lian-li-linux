@@ -1,11 +1,8 @@
 //! HydroShift II OLED Curve screen motor IPC handlers.
 //!
-//! The protocol was captured from L-Connect 3. Motor 1 tilts the screen
-//! (direction 1 goes towards the minimum, 270 steps = 45°). Motor 2 lifts it
-//! (direction 1 goes up, about 1771 steps of travel). Moves are relative and
-//! the firmware reports no position, so the daemon keeps track of it in
-//! `hs2-screen-position.json` next to the config. A move sent while that motor
-//! is still running is dropped by the firmware and retried here.
+//! Screen movements are relative and the firmware reports no position.
+//! The daemon binds the last estimate to the USB connection in
+//! `hs2-screen-position.json` next to the config.
 //!
 //! The firmware accepts a move at once and never reports when it ends, so a job
 //! keeps the screen marked as moving until a generous estimate of that time.
@@ -18,39 +15,27 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
+use lianli_devices::winusb::hs2_oled_led::motor::{
+    calibration_moves, plan as motor_plan, travel_time, Move, EXCHANGE_TIMEOUT,
+    HEIGHT_DEFAULT_STEPS, HEIGHT_MAX_STEPS, TILT_MAX_DEGREES, TILT_MAX_STEPS,
+    TILT_STEPS_PER_DEGREE,
+};
 use lianli_devices::winusb::hs2_oled_led::{screen_motor, Hs2OledLedController};
 use lianli_shared::ipc::{IpcResponse, ScreenWaypoint};
-use lianli_shared::ui_message::UiMessage;
+use lianli_shared::ui_message::{UiError, UiMessage, UiText};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use crate::ipc::{EventSender, SharedState};
+use crate::pidlock::OwnerChange;
 use crate::service::suspend::ResumeWatch;
 
-const TILT_MOTOR: u8 = 1;
-const HEIGHT_MOTOR: u8 = 2;
-const TILT_MAX_STEPS: u32 = 270;
-const TILT_STEPS_PER_DEGREE: f32 = 6.0;
-const TILT_MAX_DEGREES: f32 = TILT_MAX_STEPS as f32 / TILT_STEPS_PER_DEGREE;
-const HEIGHT_MAX_STEPS: u32 = 1771;
-/// Height L-Connect 3 moves to after calibrating.
-const HEIGHT_DEFAULT_STEPS: u32 = 980;
-/// Calibration overdrives each motor into its end stop.
-const TILT_HOME_STEPS: u32 = 315;
-const HEIGHT_HOME_STEPS: u32 = 1800;
-const SPEED_MOVE: u8 = 1;
-const SPEED_CALIBRATE: u8 = 2;
-/// Lower bounds on the step rates from the L-Connect 3 capture: 1681 steps at
-/// speed 1 finished within 6.2 s, and 1800 steps at speed 2 within 8.6 s.
-const MOVE_STEPS_PER_SECOND: u64 = 270;
-const CALIBRATE_STEPS_PER_SECOND: u64 = 200;
-const TRAVEL_MARGIN: Duration = Duration::from_millis(500);
 const BUSY_RETRY: Duration = Duration::from_millis(500);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(25);
 const POSITION_FILE: &str = "hs2-screen-position.json";
-const BUSY: &str = "The screen is already moving";
 
 #[derive(Serialize)]
 struct Sequence {
@@ -65,12 +50,14 @@ struct Sequence {
 
 #[derive(Default)]
 struct JobState {
+    owners: Option<OwnerChange>,
     moving: bool,
     generation: u64,
     // Only the first open in a fresh daemon can inherit the stored position.
     calibrated_controller: u64,
     stopping: bool,
-    last_error: Option<String>,
+    exchanging: bool,
+    last_error: Option<UiText>,
     sequence: Option<Sequence>,
 }
 
@@ -83,9 +70,39 @@ pub(crate) struct ScreenJobs {
 }
 
 impl ScreenJobs {
+    fn verify_owner(&self) -> Result<(), IpcResponse> {
+        if self.state.lock().owners.is_none() {
+            return Err(IpcResponse::error_ui(
+                "Cannot verify the last hardware owner. Restart the daemon before moving the screen.",
+                UiMessage::new("daemon.screenMotor.ownerUnknown"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_owners(&self, owners: Option<OwnerChange>) {
+        self.state.lock().owners = owners;
+    }
+
     pub(crate) fn shutdown(&self) {
-        self.state.lock().stopping = true;
+        let mut state = self.state.lock();
+        state.stopping = true;
         self.changed.notify_all();
+        let deadline = Instant::now() + EXCHANGE_TIMEOUT;
+        while state.exchanging {
+            if self.changed.wait_until(&mut state, deadline).timed_out() && state.exchanging {
+                warn!("Timed out waiting for the screen motor reply");
+                break;
+            }
+        }
+    }
+
+    fn begin_exchange(&self) -> Result<Exchange<'_>> {
+        let mut state = self.state.lock();
+        ensure!(!state.stopping, shutting_down());
+        debug_assert!(!state.exchanging);
+        state.exchanging = true;
+        Ok(Exchange(self))
     }
 
     fn cancel(&self, device_id: &str, run_id: &str) -> bool {
@@ -106,7 +123,7 @@ impl ScreenJobs {
     fn wait_until(&self, deadline: Instant, cancellable: bool) -> Result<()> {
         let mut state = self.state.lock();
         loop {
-            ensure!(!state.stopping, "The daemon is shutting down");
+            ensure!(!state.stopping, shutting_down());
             if cancellable && state.sequence.as_ref().is_some_and(|s| s.cancel_requested) {
                 return Ok(());
             }
@@ -115,6 +132,16 @@ impl ScreenJobs {
             }
             self.changed.wait_until(&mut state, deadline);
         }
+    }
+}
+
+/// Only the current request/reply pair needs to drain during shutdown.
+struct Exchange<'a>(&'a ScreenJobs);
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().exchanging = false;
+        self.0.changed.notify_all();
     }
 }
 
@@ -148,16 +175,22 @@ impl Claim {
 
     fn position(
         &self,
-        path: &Path,
+        path: &PositionFile,
         controller: u64,
         expected: (u32, u32),
     ) -> Result<Position, IpcResponse> {
         let current = load(path)
             .filter(|_| self.0.state.lock().calibrated_controller == controller)
-            .ok_or_else(|| error("The screen position is unknown: run calibration first"))?;
+            .ok_or_else(|| {
+                IpcResponse::error_ui(
+                    "The screen position is unknown. Calibrate first.",
+                    UiMessage::new("daemon.screenMotor.unknown"),
+                )
+            })?;
         if expected != (current.tilt_steps, current.height_steps) {
-            return Err(error(
-                "The screen position changed. Check the starting position again",
+            return Err(IpcResponse::error_ui(
+                "The screen position changed. Check the starting position again.",
+                UiMessage::new("daemon.screenMotor.changed"),
             ));
         }
         Ok(current)
@@ -189,15 +222,6 @@ const CALIBRATED: Position = Position {
     height_steps: HEIGHT_DEFAULT_STEPS,
 };
 
-/// One relative motor command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Move {
-    motor: u8,
-    dir: u8,
-    steps: u32,
-    speed: u8,
-}
-
 fn angle_to_steps(degrees: f32) -> u32 {
     (degrees.clamp(0.0, TILT_MAX_DEGREES) * TILT_STEPS_PER_DEGREE).round() as u32
 }
@@ -210,60 +234,11 @@ fn steps_to_percent(steps: u32) -> f32 {
     (steps as f32 / HEIGHT_MAX_STEPS as f32 * 1000.0).round() / 10.0
 }
 
-/// Relative moves that take the screen from `from` to `to`.
 fn plan(from: Position, to: Position) -> Vec<Move> {
-    let axis = |motor, current: u32, target: u32, increase_dir, decrease_dir| {
-        (current != target).then(|| Move {
-            motor,
-            dir: if target > current {
-                increase_dir
-            } else {
-                decrease_dir
-            },
-            steps: current.abs_diff(target),
-            speed: SPEED_MOVE,
-        })
-    };
-    // Tilt: dir 2 raises the angle. Height: dir 1 goes up.
-    [
-        axis(TILT_MOTOR, from.tilt_steps, to.tilt_steps, 2, 1),
-        axis(HEIGHT_MOTOR, from.height_steps, to.height_steps, 1, 2),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-fn calibration_moves() -> [Move; 3] {
-    [
-        Move {
-            motor: TILT_MOTOR,
-            dir: 1,
-            steps: TILT_HOME_STEPS,
-            speed: SPEED_CALIBRATE,
-        },
-        Move {
-            motor: HEIGHT_MOTOR,
-            dir: 2,
-            steps: HEIGHT_HOME_STEPS,
-            speed: SPEED_CALIBRATE,
-        },
-        Move {
-            motor: HEIGHT_MOTOR,
-            dir: 1,
-            steps: HEIGHT_DEFAULT_STEPS,
-            speed: SPEED_CALIBRATE,
-        },
-    ]
-}
-
-/// Upper estimate of how long a move runs once the firmware has accepted it.
-fn travel_time(mv: Move) -> Duration {
-    let steps_per_second = match mv.speed {
-        SPEED_MOVE => MOVE_STEPS_PER_SECOND,
-        _ => CALIBRATE_STEPS_PER_SECOND,
-    };
-    Duration::from_millis((u64::from(mv.steps) * 1000).div_ceil(steps_per_second)) + TRAVEL_MARGIN
+    motor_plan(
+        (from.tilt_steps, from.height_steps),
+        (to.tilt_steps, to.height_steps),
+    )
 }
 
 /// When each motor should have stopped. The motors run concurrently, and a
@@ -275,15 +250,15 @@ struct Travel(Vec<(u8, Instant)>);
 
 impl Travel {
     fn accepted(&mut self, mv: Move, at: Instant) {
-        self.0.retain(|&(motor, _)| motor != mv.motor);
-        self.0.push((mv.motor, at + travel_time(mv)));
+        self.0.retain(|&(motor, _)| motor != mv.motor());
+        self.0.push((mv.motor(), at + travel_time(mv)));
     }
 
     fn possibly_accepted(&mut self, mv: Move, at: Instant) {
         let end = at + travel_time(mv);
-        match self.0.iter_mut().find(|(motor, _)| *motor == mv.motor) {
+        match self.0.iter_mut().find(|(motor, _)| *motor == mv.motor()) {
             Some((_, current)) => *current = (*current).max(end),
-            None => self.0.push((mv.motor, end)),
+            None => self.0.push((mv.motor(), end)),
         }
     }
 
@@ -292,22 +267,65 @@ impl Travel {
     }
 }
 
-fn position_path(state: &SharedState) -> PathBuf {
-    state.lock().config_path.with_file_name(POSITION_FILE)
+struct PositionFile {
+    path: PathBuf,
+    binding: String,
+    previous: Option<String>,
 }
 
-fn load(path: &Path) -> Option<Position> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok().filter(Position::in_range)
+#[derive(Serialize, Deserialize)]
+struct SavedPosition {
+    binding: String,
+    position: Position,
+}
+
+fn position_file(state: &SharedState, ctrl: &Hs2OledLedController) -> PositionFile {
+    let state = state.lock();
+    let path = state.config_path.with_file_name(POSITION_FILE);
+    let owners = state.screen_jobs.state.lock().owners.clone();
+    PositionFile::new(
+        path,
+        ctrl.motor_connection(),
+        &state.info.instance_id,
+        owners.as_ref(),
+    )
+}
+
+impl PositionFile {
+    fn new(
+        path: PathBuf,
+        connection: Option<&str>,
+        instance: &str,
+        owners: Option<&OwnerChange>,
+    ) -> Self {
+        let fingerprint = |identity: String| format!("{:x}", Sha256::digest(identity));
+        // A different owner may have moved the same attachment using a separate config.
+        let (binding, previous) = match (connection, owners) {
+            (Some(id), Some(owners)) => (
+                fingerprint(format!("usb:{id}:{}", owners.current)),
+                Some(fingerprint(format!("usb:{id}:{}", owners.previous))),
+            ),
+            _ => (fingerprint(format!("daemon:{instance}")), None),
+        };
+        Self {
+            path,
+            binding,
+            previous,
+        }
+    }
+}
+
+fn load(file: &PositionFile) -> Option<Position> {
+    let saved: SavedPosition = serde_json::from_slice(&std::fs::read(&file.path).ok()?).ok()?;
+    let matches = saved.binding == file.binding || file.previous.as_ref() == Some(&saved.binding);
+    (matches && saved.position.in_range()).then_some(saved.position)
 }
 
 /// Removes the stored position and syncs its directory, so that a crash or a
 /// power cut while the screen moves cannot bring back a position it has left.
 fn forget(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(e).context("Clearing the screen position")
-        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(clear_failed(e).into()),
         _ => {
             let parent = path
                 .parent()
@@ -315,16 +333,27 @@ fn forget(path: &Path) -> Result<()> {
                 .unwrap_or(Path::new("."));
             std::fs::File::open(parent)
                 .and_then(|directory| directory.sync_all())
-                .context("Clearing the screen position")
+                .map_err(|e| clear_failed(e).into())
         }
     }
 }
 
-fn save(path: &Path, position: Position) -> Result<()> {
+fn save(file: &PositionFile, position: Position) -> Result<()> {
+    let path = &file.path;
+    let saved = SavedPosition {
+        binding: file.binding.clone(),
+        position,
+    };
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&position)?)
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&saved)?)
         .and_then(|()| std::fs::rename(&tmp, path))
-        .context("Saving the screen position")
+        .map_err(|e| {
+            UiError::new(
+                UiMessage::new("daemon.screenMotor.saveFailed").param("error", &e),
+                format!("Saving the screen position: {e}"),
+            )
+            .into()
+        })
 }
 
 /// No packet was sent or every reply confirmed the firmware dropped it.
@@ -367,14 +396,19 @@ impl Session {
     fn check(&mut self, jobs: &ScreenJobs) -> Result<Arc<Hs2OledLedController>> {
         let (_, ctrl) = screen_motor(None)
             .filter(|(_, ctrl)| self.controller == ctrl.motor_generation())
-            .context("The screen controller disconnected, changed or is no longer unique")?;
+            .ok_or_else(|| {
+                UiError::new(
+                    UiMessage::new("daemon.screenMotor.disconnected"),
+                    "The screen controller disconnected, changed or is no longer unique.",
+                )
+            })?;
         ensure!(
             !jobs.state.lock().stopping && !lianli_transport::usb::shutting_down(),
-            "The daemon is shutting down"
+            shutting_down()
         );
         ensure!(
             !self.resume.resumed(),
-            "The system suspended during the screen job"
+            UiError::new(UiMessage::new("daemon.screenMotor.suspended"), "The system suspended during the screen operation. Check the position before continuing.")
         );
         Ok(ctrl)
     }
@@ -439,12 +473,13 @@ fn send_moves(
 fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move]) -> Result<()> {
     let mut first_axis = true;
     let (end, sent) = send_moves(moves, |mv| {
-        retry_busy(jobs, mv.motor, first_axis, || {
+        retry_busy(jobs, mv.motor(), first_axis, || {
             let ctrl = session.check(jobs)?;
-            ctrl.set_motor_checked(mv.motor, mv.dir, mv.steps, mv.speed, || {
+            ctrl.set_motor_checked(mv, || {
                 // RGB or pump I/O may have held the LED lock across suspend.
                 session.check(jobs)?;
-                check_cancel(jobs, first_axis)
+                check_cancel(jobs, first_axis)?;
+                jobs.begin_exchange()
             })
         })?;
         first_axis = false;
@@ -461,32 +496,61 @@ fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move]) -> Result<()>
 /// Moves the screen with `drive` and stores `target` once `drive` returns.
 /// Until then the stored position is unknown, and a failure or a suspend
 /// leaves it unknown.
-fn track(path: &Path, target: Position, drive: impl FnOnce() -> Result<()>) -> Result<()> {
+fn track(path: &PositionFile, target: Position, drive: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut resume = ResumeWatch::new();
-    forget(path)?;
+    forget(&path.path)?;
     let moved = drive();
     ensure!(
         !resume.resumed(),
-        "The system suspended while the screen was moving, so its position is unknown"
+        UiError::new(
+            UiMessage::new("daemon.screenMotor.lostPosition"),
+            "The system suspended while the screen was moving. The position is unknown."
+        )
     );
     moved?;
     save(path, target)
 }
 
-fn error(message: impl Into<String>) -> IpcResponse {
-    let message = message.into();
-    IpcResponse::error_ui(
-        message.clone(),
-        UiMessage::new("daemon.screenMotor.failed").param("error", message),
+fn shutting_down() -> UiError {
+    UiError::new(
+        UiMessage::new("daemon.screenMotor.stopping"),
+        "The daemon is shutting down.",
     )
+}
+
+fn clear_failed(error: std::io::Error) -> UiError {
+    UiError::new(
+        UiMessage::new("daemon.screenMotor.clearFailed").param("error", &error),
+        format!("Clearing the screen position: {error}"),
+    )
+}
+
+fn motor_error(error: &anyhow::Error) -> UiText {
+    let mut text = UiText::from_error(error);
+    if text.ui.is_none() {
+        text.ui = Some(match error.downcast_ref::<NotSent>() {
+            Some(NotSent::StayedBusy(motor)) => UiMessage::new("daemon.screenMotor.stayedBusy")
+                .param("motor", motor)
+                .param("seconds", BUSY_TIMEOUT.as_secs()),
+            _ => UiMessage::new("daemon.screenMotor.failed").param("error", &text.english),
+        });
+    }
+    text
 }
 
 fn find(device_id: Option<String>) -> Result<(String, Arc<Hs2OledLedController>), IpcResponse> {
     // Even an explicit id cannot disambiguate a position saved for another screen.
-    let found = screen_motor(None)
-        .ok_or_else(|| error("No single HydroShift II OLED Curve LED device is connected"))?;
+    let found = screen_motor(None).ok_or_else(|| {
+        IpcResponse::error_ui(
+            "Connect exactly one HydroShift II OLED Curve LED controller.",
+            UiMessage::new("daemon.screenMotor.controller"),
+        )
+    })?;
     if device_id.is_some_and(|id| id != found.0) {
-        return Err(error("The selected screen is no longer connected"));
+        return Err(IpcResponse::error_ui(
+            "The selected screen is no longer connected.",
+            UiMessage::new("daemon.screenMotor.missing"),
+        ));
     }
     Ok(found)
 }
@@ -498,25 +562,35 @@ fn spawn(
     tx: EventSender,
     job: impl FnOnce(&ScreenJobs) -> Result<()> + Send + 'static,
 ) -> Result<(), IpcResponse> {
+    claim.0.verify_owner()?;
     claim.0.state.lock().last_error = None;
-    // Not joined: an unfinished job leaves the position unknown, so the daemon
-    // may exit while one runs.
+    // The claim outlives the USB exchange. Shutdown drains that exchange only.
     thread::Builder::new()
         .name("screen-motor".to_string())
         .spawn(move || {
             if let Err(e) = job(&claim.0) {
                 warn!("HS2 screen {label} failed: {e:#}");
-                claim.0.state.lock().last_error = Some(format!("{e:#}"));
+                claim.0.state.lock().last_error = Some(motor_error(&e));
             }
             drop(claim);
             // Keep the service write permit through the last position save.
             drop(tx);
         })
         .map(|_detached| ())
-        .map_err(|e| error(format!("Could not start the screen {label}: {e}")))
+        .map_err(|e| {
+            IpcResponse::error_ui(
+                format!("Could not start the screen {label}: {e}"),
+                UiMessage::new("daemon.screenMotor.startFailed").param("error", e),
+            )
+        })
 }
 
-fn describe(device_id: &str, controller: u64, path: &Path, jobs: &ScreenJobs) -> serde_json::Value {
+fn describe(
+    device_id: &str,
+    controller: u64,
+    path: &PositionFile,
+    jobs: &ScreenJobs,
+) -> serde_json::Value {
     // A job forgets the position before it moves and stores the result and any
     // error before it releases its claim, so a read that overlaps either step
     // reports moving.
@@ -537,9 +611,8 @@ fn describe(device_id: &str, controller: u64, path: &Path, jobs: &ScreenJobs) ->
         "tilt_steps": position.map(|p| p.tilt_steps),
         "height_steps": position.map(|p| p.height_steps),
         "angle_max": TILT_MAX_DEGREES,
-        "last_error": state.last_error,
-        "last_error_ui": state.last_error.as_ref().map(|message|
-            UiMessage::new("daemon.screenMotor.failed").param("error", message)),
+        "last_error": state.last_error.as_ref().map(|e| &e.english),
+        "last_error_ui": state.last_error.as_ref().and_then(|e| e.ui.as_ref()),
         "supports_sequences": true,
         "sequence": state.sequence.as_ref().filter(|s| s.device_id == device_id),
     })
@@ -552,7 +625,7 @@ pub fn get_position(state: &SharedState, device_id: Option<String>) -> IpcRespon
             IpcResponse::ok(describe(
                 &id,
                 ctrl.motor_generation(),
-                &position_path(state),
+                &position_file(state, &ctrl),
                 &jobs,
             ))
         }
@@ -565,10 +638,13 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>, tx: EventSender
         Ok(found) => found,
         Err(response) => return response,
     };
+    let path = position_file(state, &ctrl);
     let mut session = Session::new(ctrl);
-    let path = position_path(state);
     let Some(claim) = Claim::take(&state.lock().screen_jobs) else {
-        return error(BUSY);
+        return IpcResponse::error_ui(
+            "The screen is already moving.",
+            UiMessage::new("daemon.screenMotor.busy"),
+        );
     };
     let job = move |jobs: &ScreenJobs| {
         track(&path, CALIBRATED, || {
@@ -588,7 +664,7 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>, tx: EventSender
 /// The phase transition and cancellation share a lock, so a cancel during a
 /// hold can never start another waypoint.
 fn run_steps(
-    path: &Path,
+    path: &PositionFile,
     mut current: Position,
     steps: &[ScreenWaypoint],
     jobs: &ScreenJobs,
@@ -597,11 +673,13 @@ fn run_steps(
     for (index, step) in steps.iter().enumerate() {
         {
             let mut state = jobs.state.lock();
-            ensure!(!state.stopping, "The daemon is shutting down");
-            let sequence = state
-                .sequence
-                .as_mut()
-                .context("No active screen sequence")?;
+            ensure!(!state.stopping, shutting_down());
+            let sequence = state.sequence.as_mut().ok_or_else(|| {
+                UiError::new(
+                    UiMessage::new("daemon.screenMotor.inactive"),
+                    "This screen sequence is no longer active.",
+                )
+            })?;
             if sequence.cancel_requested {
                 break;
             }
@@ -610,7 +688,10 @@ fn run_steps(
         }
         ensure!(
             load(path) == Some(current),
-            "The stored screen position changed during the sequence"
+            UiError::new(
+                UiMessage::new("daemon.screenMotor.changed"),
+                "The screen position changed. Check the starting position again."
+            )
         );
         let target = Position {
             tilt_steps: angle_to_steps(step.angle),
@@ -647,16 +728,22 @@ pub fn run_sequence(
     tx: EventSender,
 ) -> IpcResponse {
     if !ScreenWaypoint::valid_sequence(&steps) {
-        return error("Use 1–16 steps with angles 0–45°, heights 0–100% and holds 0–30000 ms");
+        return IpcResponse::error_ui(
+            "Use 1–16 steps with angles 0–45°, heights 0–100% and holds 0–30000 ms.",
+            UiMessage::new("daemon.screenMotor.invalid"),
+        );
     }
     let (id, ctrl) = match find(Some(device_id)) {
         Ok(found) => found,
         Err(response) => return response,
     };
+    let path = position_file(state, &ctrl);
     let mut session = Session::new(ctrl);
-    let path = position_path(state);
     let Some(claim) = Claim::take(&state.lock().screen_jobs) else {
-        return error(BUSY);
+        return IpcResponse::error_ui(
+            "The screen is already moving.",
+            UiMessage::new("daemon.screenMotor.busy"),
+        );
     };
     let current = match claim.position(&path, session.controller, expected) {
         Ok(current) => current,
@@ -678,7 +765,10 @@ pub fn run_sequence(
 
 pub fn cancel_sequence(state: &SharedState, device_id: &str, run_id: &str) -> IpcResponse {
     if !state.lock().screen_jobs.cancel(device_id, run_id) {
-        return error("This screen sequence is no longer active");
+        return IpcResponse::error_ui(
+            "This screen sequence is no longer active.",
+            UiMessage::new("daemon.screenMotor.inactive"),
+        );
     }
     IpcResponse::ok(serde_json::json!({ "accepted": true }))
 }
@@ -701,99 +791,99 @@ mod tests {
     }
 
     #[test]
-    fn plans_moves_in_the_captured_directions() {
-        let home = Position {
-            tilt_steps: 0,
-            height_steps: HEIGHT_DEFAULT_STEPS,
-        };
-        // Matches L-Connect 3: angle max = tilt dir 2 x270, height max = dir 1 x791.
-        let top = Position {
-            tilt_steps: 270,
-            height_steps: HEIGHT_MAX_STEPS,
-        };
-        assert_eq!(
-            plan(home, top),
-            [
-                Move {
-                    motor: 1,
-                    dir: 2,
-                    steps: 270,
-                    speed: 1
-                },
-                Move {
-                    motor: 2,
-                    dir: 1,
-                    steps: 791,
-                    speed: 1
-                },
-            ]
-        );
-        assert_eq!(
-            plan(top, home),
-            [
-                Move {
-                    motor: 1,
-                    dir: 1,
-                    steps: 270,
-                    speed: 1
-                },
-                Move {
-                    motor: 2,
-                    dir: 2,
-                    steps: 791,
-                    speed: 1
-                },
-            ]
-        );
-        assert!(plan(home, home).is_empty());
+    fn an_unrecorded_owner_cannot_start_a_motor_job() {
+        let jobs = ScreenJobs::default();
+        assert!(jobs.verify_owner().is_err());
+        jobs.set_owners(Some(OwnerChange {
+            previous: "old".into(),
+            current: "new".into(),
+        }));
+        assert!(jobs.verify_owner().is_ok());
     }
 
     #[test]
-    fn calibration_matches_l_connect() {
-        let bytes: Vec<[u8; 3]> = calibration_moves()
-            .iter()
-            .map(|m| [m.motor, m.dir, m.speed])
-            .collect();
-        assert_eq!(bytes, [[1, 1, 2], [2, 2, 2], [2, 1, 2]]);
-        assert_eq!(
-            calibration_moves().map(|m| m.steps),
-            [TILT_HOME_STEPS, HEIGHT_HOME_STEPS, HEIGHT_DEFAULT_STEPS]
-        );
-    }
-
-    #[test]
-    fn loads_saved_positions_and_treats_out_of_range_ones_as_unknown() {
+    fn positions_require_the_same_attachment_across_daemon_restarts() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
-        let load_text = |text: &str| {
-            std::fs::write(&path, text).unwrap();
-            load(&path)
+        let file = |connection, instance| {
+            let owners = OwnerChange {
+                previous: if instance == "two" { "one" } else { "other" }.into(),
+                current: String::from(instance),
+            };
+            PositionFile::new(
+                dir.path().join(POSITION_FILE),
+                connection,
+                instance,
+                Some(&owners),
+            )
         };
-        let load_steps = |tilt: i64, height: i64| {
-            load_text(&format!(
-                r#"{{"tilt_steps": {tilt}, "height_steps": {height}}}"#
-            ))
+        let first = file(Some("first"), "one");
+        let same = file(Some("first"), "two");
+        let next = file(Some("second"), "two");
+        let jobs = Arc::new(ScreenJobs::default());
+        let claim = Claim::take(&jobs).unwrap();
+        let accepts = |path: &PositionFile, allowed: bool| {
+            assert_eq!(describe("screen", 0, path, &jobs)["calibrated"], allowed);
+            assert_eq!(claim.position(path, 0, (0, 980)).is_ok(), allowed);
         };
-        assert_eq!(load(&path), None);
-        assert_eq!(
-            load_text("{\n  \"tilt_steps\": 0,\n  \"height_steps\": 980\n}"),
-            Some(Position {
-                tilt_steps: 0,
-                height_steps: HEIGHT_DEFAULT_STEPS
-            })
+        std::fs::write(&first.path, r#"{"tilt_steps":0,"height_steps":980}"#).unwrap();
+        accepts(&same, false);
+        save(&first, CALIBRATED).unwrap();
+        // A rollback must not treat this as an unbound legacy position.
+        assert!(serde_json::from_slice::<Position>(&std::fs::read(&first.path).unwrap()).is_err());
+        accepts(&same, true);
+        accepts(&next, false);
+        accepts(&file(Some("first"), "three"), false);
+        accepts(
+            &PositionFile::new(first.path.clone(), Some("first"), "two", None),
+            false,
         );
-        assert_eq!(
-            load_steps(270, 1771),
-            Some(Position {
-                tilt_steps: TILT_MAX_STEPS,
-                height_steps: HEIGHT_MAX_STEPS
-            })
-        );
-        assert_eq!(load_steps(271, 0), None);
-        assert_eq!(load_steps(0, 1772), None);
-        assert_eq!(load_steps(0, 9800), None);
-        assert_eq!(load_steps(-1, 0), None);
-        assert_eq!(load_text("{\"tilt_steps\": 0"), None);
+        let unknown = file(None, "one");
+        accepts(&unknown, false);
+        save(&unknown, CALIBRATED).unwrap();
+        accepts(&unknown, true);
+        accepts(&file(None, "two"), false);
+        accepts(&first, false);
+        save(
+            &first,
+            Position {
+                tilt_steps: 271,
+                ..CALIBRATED
+            },
+        )
+        .unwrap();
+        assert!(load(&first).is_none());
+        save(
+            &first,
+            Position {
+                height_steps: 1772,
+                ..CALIBRATED
+            },
+        )
+        .unwrap();
+        assert!(load(&first).is_none());
+        std::fs::write(&first.path, b"{").unwrap();
+        assert!(load(&first).is_none());
+    }
+
+    #[test]
+    fn shutdown_drains_only_an_active_exchange_and_closes_admission() {
+        let jobs = Arc::new(ScreenJobs::default());
+        let _claim = Claim::take(&jobs).unwrap();
+        let exchange = jobs.begin_exchange().unwrap();
+        thread::scope(|scope| {
+            let shutdown = scope.spawn(|| jobs.shutdown());
+            let mut state = jobs.state.lock();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !state.stopping {
+                assert!(!jobs.changed.wait_until(&mut state, deadline).timed_out());
+            }
+            drop(state);
+            assert!(!shutdown.is_finished());
+            assert!(jobs.begin_exchange().is_err());
+            drop(exchange);
+            shutdown.join().unwrap();
+        });
+        assert!(jobs.begin_exchange().is_err());
     }
 
     #[test]
@@ -812,7 +902,7 @@ mod tests {
     #[test]
     fn replacement_or_changed_start_refuses_the_stored_position() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         save(&path, CALIBRATED).unwrap();
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
@@ -829,7 +919,7 @@ mod tests {
     #[test]
     fn cancellation_after_a_busy_first_axis_keeps_the_previous_position() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         save(&path, CALIBRATED).unwrap();
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
@@ -842,11 +932,11 @@ mod tests {
         let mut calls = 0;
         run_steps(&path, CALIBRATED, &[step, step], &jobs, |moves| {
             let (end, sent) = send_moves(moves, |mv| {
-                retry_busy(&jobs, mv.motor, true, || {
+                retry_busy(&jobs, mv.motor(), true, || {
                     calls += 1;
                     assert_eq!(calls, 1, "cancelled before any command was accepted");
                     assert!(jobs.cancel("screen", &id));
-                    Ok(mv.motor)
+                    Ok(mv.motor())
                 })
             });
             assert_eq!(end, None);
@@ -864,7 +954,7 @@ mod tests {
     #[test]
     fn cancelling_during_travel_finishes_only_the_current_waypoint() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         save(&path, CALIBRATED).unwrap();
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
@@ -911,7 +1001,7 @@ mod tests {
     #[test]
     fn cancelling_a_hold_wakes_the_worker_without_starting_another_move() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         save(&path, CALIBRATED).unwrap();
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
@@ -944,7 +1034,7 @@ mod tests {
     #[test]
     fn sequence_stops_at_the_first_failed_move_and_invalidates_position() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         save(&path, CALIBRATED).unwrap();
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
@@ -963,7 +1053,7 @@ mod tests {
             calls += 1;
             if calls == 2 {
                 assert_eq!(moves.len(), 1);
-                assert_eq!((moves[0].dir, moves[0].steps), (1, 30));
+                assert_eq!(moves, &motor_plan((60, 1771), (30, 1771)));
                 anyhow::bail!("reply lost");
             }
             Ok(())
@@ -976,7 +1066,7 @@ mod tests {
     #[test]
     fn changed_position_and_shutdown_each_prevent_dispatch() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         let jobs = Arc::new(ScreenJobs::default());
         let claim = Claim::take(&jobs).unwrap();
         claim.start_sequence("test", "screen".into(), 1);
@@ -1000,24 +1090,6 @@ mod tests {
     }
 
     #[test]
-    fn travel_estimates_outlast_the_captured_moves() {
-        let ms = Duration::from_millis;
-        let height = |steps, speed| Move {
-            motor: HEIGHT_MOTOR,
-            dir: 2,
-            steps,
-            speed,
-        };
-        // The longest these moves can have taken in the capture.
-        assert!(travel_time(height(1681, SPEED_MOVE)) > ms(6_223));
-        assert!(travel_time(height(HEIGHT_HOME_STEPS, SPEED_CALIBRATE)) > ms(8_625));
-        assert_eq!(travel_time(height(0, SPEED_MOVE)), TRAVEL_MARGIN);
-        assert_eq!(travel_time(height(1, SPEED_MOVE)), ms(504));
-        assert_eq!(travel_time(height(270, SPEED_MOVE)), ms(1_500));
-        assert_eq!(travel_time(height(200, SPEED_CALIBRATE)), ms(1_500));
-    }
-
-    #[test]
     fn each_motor_stops_after_its_last_accepted_move() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1032,10 +1104,7 @@ mod tests {
         assert_eq!(travel.end(), Some(at(8_600) + travel_time(height_default)));
 
         let mut travel = Travel::default();
-        let nudge = Move {
-            steps: 10,
-            ..height_default
-        };
+        let nudge = motor_plan((0, 0), (0, 10))[0];
         travel.accepted(height_home, at(0));
         travel.accepted(nudge, at(6_600));
         assert_eq!(travel.end(), Some(at(6_600) + travel_time(nudge)));
@@ -1063,7 +1132,8 @@ mod tests {
     fn a_failed_send_counts_as_moving_unless_the_motor_stayed_busy() {
         let [tilt_home, height_home, height_default] = calibration_moves();
         let lost_reply = || anyhow::anyhow!("SetMotor reply lost");
-        let stayed_busy = || anyhow::Error::from(NotSent::StayedBusy(HEIGHT_MOTOR));
+        let stayed_busy =
+            || anyhow::Error::from(NotSent::StayedBusy(calibration_moves()[1].motor()));
         let failing = |failed: Move, error: fn() -> anyhow::Error| {
             move |mv: Move| if mv == failed { Err(error()) } else { Ok(()) }
         };
@@ -1101,7 +1171,7 @@ mod tests {
     #[test]
     fn a_job_leaves_the_position_unknown_until_it_stores_the_target() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(POSITION_FILE);
+        let path = PositionFile::new(dir.path().join(POSITION_FILE), Some("first"), "one", None);
         let origin = Position {
             tilt_steps: 30,
             height_steps: HEIGHT_DEFAULT_STEPS,
@@ -1113,7 +1183,10 @@ mod tests {
         save(&path, origin).unwrap();
 
         track(&path, target, || {
-            assert!(!path.exists(), "moved while the old position was stored");
+            assert!(
+                !path.path.exists(),
+                "moved while the old position was stored"
+            );
             Ok(())
         })
         .unwrap();
@@ -1128,13 +1201,34 @@ mod tests {
         );
         assert_eq!(load(&path), None);
 
-        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(&path.path).unwrap();
         let refused = track(&path, target, || {
             panic!("moved without clearing the position")
         });
         assert_eq!(
-            refused.unwrap_err().to_string(),
-            "Clearing the screen position"
+            refused
+                .unwrap_err()
+                .downcast_ref::<UiError>()
+                .unwrap()
+                .message
+                .key,
+            "daemon.screenMotor.clearFailed"
         );
+    }
+
+    #[test]
+    fn worker_error_keeps_localized_reason_and_english_fallback() {
+        let jobs = ScreenJobs::default();
+        let dir = tempfile::tempdir().unwrap();
+        let file = PositionFile::new(dir.path().join(POSITION_FILE), None, "test", None);
+        jobs.state.lock().last_error = Some(motor_error(&shutting_down().into()));
+        let status = describe("screen", 0, &file, &jobs);
+        assert_eq!(
+            status["last_error_ui"]["key"],
+            "daemon.screenMotor.stopping"
+        );
+        assert_eq!(status["last_error"], "The daemon is shutting down.");
+        let busy = motor_error(&NotSent::StayedBusy(2).into()).ui.unwrap();
+        assert_eq!(busy.params["motor"], "2");
     }
 }

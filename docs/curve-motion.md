@@ -2,21 +2,26 @@
 
 **Motion** appears when the GUI is connected to a daemon with exactly one
 HydroShift II OLED Curve LED controller. The screen has no position feedback.
-The preview uses the daemon's last estimate and cannot detect an obstruction,
-a stall or a screen that was moved by hand.
+Preview starts at the daemon's last estimate when available. Otherwise it
+simulates a start at 0° tilt and about 55% height. It cannot detect an
+obstruction, a stall or a screen that was moved by hand.
 
 ## Before moving
 
 1. Clear the full range of travel, including space for the cables and tubes.
    Keep your hands clear. The firmware cannot cancel an accepted move.
-2. Use **Calibrate** on first use, after a remount, a move outside the daemon,
+2. Use **Calibrate** on first use, after a reboot, USB reconnection, remount,
+   a move outside the daemon,
    a service mode switch, a failed move or any mismatch with the indicated
    position. Calibration drives both axes to their end stops, then raises the
    screen to about 55%. Wait for it to finish.
 3. Check the tracked tilt and height against the physical screen before
    confirming any move. The daemon saves its estimate beside its configuration
    after each completed point. An interrupted move can leave the position
-   unknown until calibration.
+   unknown until calibration. A restart can reuse the estimate only if the
+   immediately preceding daemon saved it on this same USB connection during
+   this boot. Older files lack this information. The daemon never calibrates
+   automatically.
 
 ## Plan and run
 
