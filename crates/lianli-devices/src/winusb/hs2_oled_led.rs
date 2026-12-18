@@ -59,8 +59,7 @@ impl LedIo {
         command: u8,
         rx: &mut [u8; REPLY_SIZE],
     ) -> Result<usize, TransportError> {
-        // A signal can stop ordinary I/O just after SetMotor was written.
-        // Permit only its reply, never another write or halt recovery.
+        // A SetMotor reply must still drain after shutdown blocks ordinary I/O.
         if command == CMD_SET_MOTOR {
             return with_teardown_io(REPLY_TIMEOUT, || self.transport.read(rx, REPLY_TIMEOUT));
         }
@@ -177,12 +176,7 @@ impl Hs2OledLedController {
     }
 
     fn exchange(io: &mut LedIo, tx: &[u8; PACKET_SIZE]) -> Result<[u8; REPLY_SIZE]> {
-        if tx[0] == CMD_SET_MOTOR {
-            io.transport
-                .write_full_until(tx, Instant::now() + LCD_WRITE_TIMEOUT)?;
-        } else {
-            io.transport.write_full(tx, LCD_WRITE_TIMEOUT)?;
-        }
+        io.transport.write_full(tx, LCD_WRITE_TIMEOUT)?;
         let mut rx = [0u8; REPLY_SIZE];
         let result = io.read_reply(tx[0], &mut rx);
         if matches!(tx[0], CMD_GET_VER | CMD_GET_TEMP | CMD_GET_PUMP) {
@@ -258,35 +252,17 @@ impl Hs2OledLedController {
         Ok(())
     }
 
-    /// Process-local open number, starting at zero. A new handle can have
-    /// the same device id as a disconnected controller.
+    /// Process-local open number; a reopened device can reuse the old device id.
     pub fn motor_generation(&self) -> u64 {
         self.generation
     }
 
-    /// Identity of the continuous USB attachment, unavailable if the
-    /// node could not be verified across open. Keep this value private.
+    /// Identity of the continuous USB attachment; keep this value private.
     pub fn motor_connection(&self) -> Option<&str> {
         self.connection.as_deref()
     }
 
-    pub fn set_motor(&self, motor_index: u8, dir: u8, step: u32, speed: u8) -> Result<()> {
-        let mv = motor::Move {
-            motor: motor_index,
-            dir,
-            steps: step,
-            speed,
-        };
-        let busy = self.set_motor_checked(mv, || Ok(()))?;
-        anyhow::ensure!(busy == 0, "Motor {busy} is busy, move was not accepted");
-        Ok(())
-    }
-
-    /// SetMotor (0x50) moves one axis by relative steps. A nonzero reply
-    /// identifies a busy motor and means this command was dropped.
-    /// The check runs under the LED I/O lock immediately before writing.
-    /// It must not perform I/O or wait on the service loop. Its returned
-    /// guard is held through the reply so shutdown can drain this exchange.
+    /// Nonzero status means busy; `check`'s guard is held under the I/O lock through the reply.
     pub fn set_motor_checked<G>(
         &self,
         mv: motor::Move,
@@ -294,7 +270,7 @@ impl Hs2OledLedController {
     ) -> Result<u8> {
         let tx = mv.packet();
         let rx = checked_exchange(&self.io, check, |io| Self::exchange(io, &tx))?;
-        let status = motor_status(mv.motor(), &rx)?;
+        let status = motor_status(&rx)?;
         debug!("HS2 OLED: SetMotor {mv:?} busy={status}");
         Ok(status)
     }
@@ -346,8 +322,6 @@ fn checked_exchange<T, G, R>(
     exchange(&mut guard)
 }
 
-/// The SetMotor reply says whether the firmware took the move, so without it
-/// the move may or may not be running.
 fn set_motor_reply(read: Result<usize, TransportError>) -> Result<usize> {
     let len = read.context(unknown_outcome(
         "SetMotor reply lost, so the outcome of the move is unknown",
@@ -363,13 +337,10 @@ fn unknown_outcome(english: impl Into<String>) -> UiError {
     UiError::new(UiMessage::new("daemon.screenMotor.unknownOutcome"), english)
 }
 
-fn motor_status(motor: u8, rx: &[u8; REPLY_SIZE]) -> Result<u8> {
+fn motor_status(rx: &[u8; REPLY_SIZE]) -> Result<u8> {
     anyhow::ensure!(
-        rx[0] == CMD_SET_MOTOR && (rx[1] == 0 || rx[1] == motor),
-        unknown_outcome(format!(
-            "Unexpected SetMotor reply {:#04x} with status {:#04x} for motor {motor}",
-            rx[0], rx[1]
-        ))
+        rx[0] == CMD_SET_MOTOR,
+        unknown_outcome(format!("Unexpected SetMotor reply {:#04x}", rx[0]))
     );
     Ok(rx[1])
 }
@@ -615,8 +586,7 @@ fn register_screen_motor(device_id: String, ctrl: &Arc<Hs2OledLedController>) {
     motors.push((device_id, Arc::downgrade(ctrl)));
 }
 
-/// Finds an opened HydroShift II OLED Curve LED controller by device id, or
-/// the only one when `device_id` is `None`.
+/// With no `device_id`, returns the controller only if exactly one is open.
 pub fn screen_motor(device_id: Option<&str>) -> Option<(String, Arc<Hs2OledLedController>)> {
     let motors = SCREEN_MOTORS.lock().unwrap_or_else(|e| e.into_inner());
     let mut alive = motors
@@ -685,16 +655,17 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_reply_must_identify_the_requested_motor() {
+    fn any_nonzero_set_motor_status_is_busy_and_other_opcodes_are_errors() {
         let mut rx = [0; REPLY_SIZE];
-        assert!(super::motor_status(1, &rx).is_err());
+        assert!(super::motor_status(&rx).is_err());
         rx[0] = super::CMD_SET_MOTOR;
-        assert_eq!(super::motor_status(1, &rx).unwrap(), 0);
-        rx[1] = 2;
-        assert!(super::motor_status(1, &rx).is_err());
-        assert_eq!(super::motor_status(2, &rx).unwrap(), 2);
-        rx[1] = 3;
-        assert!(super::motor_status(2, &rx).is_err());
+        assert_eq!(super::motor_status(&rx).unwrap(), 0);
+        for status in [1, 2, 3, 0xff] {
+            rx[1] = status;
+            assert_eq!(super::motor_status(&rx).unwrap(), status);
+        }
+        rx[0] = super::CMD_STOP_MOTOR;
+        assert!(super::motor_status(&rx).is_err());
     }
 
     #[test]

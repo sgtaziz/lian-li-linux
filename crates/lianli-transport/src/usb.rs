@@ -265,22 +265,9 @@ impl RusbBulk {
     /// timeout, so the total worst-case is `timeout * number_of_chunks`.
     pub fn write_full(&self, data: &[u8], timeout: Duration) -> Result<(), TransportError> {
         let timeout = transfer_timeout(timeout)?;
-        self.write_full_with(data, || Ok(timeout))
-    }
-
-    /// All short writes share one deadline. Shutdown can interrupt any transfer.
-    pub fn write_full_until(&self, data: &[u8], deadline: Instant) -> Result<(), TransportError> {
-        self.write_full_with(data, || remaining_write_timeout(deadline, Instant::now()))
-    }
-
-    fn write_full_with(
-        &self,
-        data: &[u8],
-        mut timeout: impl FnMut() -> Result<Duration, TransportError>,
-    ) -> Result<(), TransportError> {
         let mut offset = 0usize;
         while offset < data.len() {
-            let timeout = transfer_timeout(timeout()?)?;
+            let timeout = transfer_timeout(timeout)?;
             let n = self.observe(if self.ep_out_interrupt {
                 self.handle
                     .write_interrupt(self.ep_out, &data[offset..], timeout)
@@ -432,15 +419,6 @@ impl Drop for RusbBulk {
     }
 }
 
-fn remaining_write_timeout(deadline: Instant, now: Instant) -> Result<Duration, TransportError> {
-    // libusb interprets a timeout that rounds down to zero milliseconds as infinite.
-    let left = deadline.saturating_duration_since(now);
-    if left < Duration::from_millis(1) {
-        return Err(TransportError::Timeout);
-    }
-    Ok(left)
-}
-
 fn read_chunks_until_silence(
     buf: &mut [u8],
     first_timeout: Duration,
@@ -547,22 +525,6 @@ mod teardown_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_short_write_can_only_use_the_remaining_budget() {
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(200);
-        let next = |elapsed| remaining_write_timeout(deadline, start + elapsed);
-        assert_eq!(
-            next(Duration::from_millis(199)).unwrap(),
-            Duration::from_millis(1)
-        );
-        assert!(matches!(
-            next(Duration::from_micros(199_001)),
-            Err(TransportError::Timeout)
-        ));
-        assert!(next(Duration::from_millis(201)).is_err());
-    }
 
     #[test]
     fn checked_read_returns_empty_response_on_initial_timeout() {

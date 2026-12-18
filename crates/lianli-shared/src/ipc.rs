@@ -132,14 +132,12 @@ pub enum IpcRequest {
         device_id: String,
         enabled: bool,
     },
-    /// Get the tracked tilt and height of the HydroShift II OLED Curve's
-    /// motorised screen. `device_id` may be omitted when there is one.
+    /// `device_id` may be omitted when exactly one OLED Curve screen is connected.
     GetScreenPosition {
         #[serde(default)]
         device_id: Option<String>,
     },
-    /// Home both screen motors against their end stops, then move to the
-    /// default height, as L-Connect 3's Position Calibration does.
+    /// Homes both screen motors against their end stops, then moves to the default height.
     CalibrateScreenPosition {
         #[serde(default)]
         device_id: Option<String>,

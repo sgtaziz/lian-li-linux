@@ -18,8 +18,7 @@ pub struct OwnerChange {
     pub current: String,
 }
 
-// Each owner rewrites its PID under the exclusive lock. The file's change
-// time distinguishes intervening owners even if they use another config.
+// The change time of the PID rewrite distinguishes owners even across configs.
 fn owner_stamp(file: &File) -> Option<String> {
     let m = file.metadata().ok()?;
     Some(format!(

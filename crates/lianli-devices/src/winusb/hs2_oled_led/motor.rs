@@ -19,8 +19,7 @@ pub const EXCHANGE_TIMEOUT: Duration = LCD_WRITE_TIMEOUT
     .saturating_add(REPLY_TIMEOUT)
     .saturating_add(Duration::from_millis(100));
 
-// A port can be reused by a different controller. Only the same USB node
-// within the same boot can carry calibration across a daemon restart.
+// Only the same USB node in the same boot may carry calibration across a restart.
 pub(super) fn connection(bus: u8, address: u8) -> Option<String> {
     let node = std::fs::symlink_metadata(format!("/dev/bus/usb/{bus:03}/{address:03}")).ok()?;
     if !node.file_type().is_char_device() {
@@ -91,8 +90,7 @@ pub fn plan(from: (u32, u32), to: (u32, u32)) -> Vec<Move> {
     .collect()
 }
 
-/// Calibration drives both axes past full travel into their end stops,
-/// then raises the screen to the default height.
+/// Drives both axes past full travel into their end stops, then raises to the default height.
 pub fn calibration_moves() -> [Move; 3] {
     [
         Move {
@@ -116,8 +114,6 @@ pub fn calibration_moves() -> [Move; 3] {
     ]
 }
 
-// In the capture, 1681 steps at speed 1 took at most 6.2 s, and
-// 1800 steps at speed 2 took at most 8.6 s.
 const MOVE_STEPS_PER_SECOND: u64 = 270;
 const CALIBRATE_STEPS_PER_SECOND: u64 = 200;
 const TRAVEL_MARGIN: Duration = Duration::from_millis(500);

@@ -9,7 +9,8 @@ obstruction, a stall or a screen that was moved by hand.
 ## Before moving
 
 1. Clear the full range of travel, including space for the cables and tubes.
-   Keep your hands clear. The firmware cannot cancel an accepted move.
+   Keep your hands clear. The daemon does not interrupt a move once the
+   screen has accepted it.
 2. Use **Calibrate** on first use, after a reboot, USB reconnection, remount,
    a move outside the daemon,
    a service mode switch, a failed move or any mismatch with the indicated

@@ -11,8 +11,7 @@ const props = defineProps<{
 
 const id = useId();
 const panel = computed(() => {
-  // Two flats meet a rounded bend. The middle point is the intersection
-  // of their tangents, used as the control point for the curved surface.
+  // The middle point is where the two flats' tangents meet, the bend's control point.
   const section = [[-105, -56], [-7, 42], [22, 71], [51, 42], [105, -12]];
   const yaw = (props.angle - 18.5) * Math.PI / 180;
   const sin = Math.sin(yaw);

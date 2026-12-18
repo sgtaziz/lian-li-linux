@@ -1,14 +1,4 @@
-//! HydroShift II OLED Curve screen motor IPC handlers.
-//!
-//! Screen movements are relative and the firmware reports no position.
-//! The daemon binds the last estimate to the USB connection in
-//! `hs2-screen-position.json` next to the config.
-//!
-//! The firmware accepts a move at once and never reports when it ends, so a job
-//! keeps the screen marked as moving until a generous estimate of that time.
-//! The file is absent during travel, and stays absent if the move fails or
-//! the system suspends, so an interrupted move asks for calibration instead of
-//! trusting a position the screen may never have reached.
+//! The stored position is removed during travel so an interrupted move requires calibration.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,6 +25,7 @@ use crate::service::suspend::ResumeWatch;
 
 const BUSY_RETRY: Duration = Duration::from_millis(500);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(25);
+const CALIBRATION_PAUSE: Duration = Duration::from_millis(500);
 const POSITION_FILE: &str = "hs2-screen-position.json";
 
 #[derive(Serialize)]
@@ -61,8 +52,6 @@ struct JobState {
     sequence: Option<Sequence>,
 }
 
-/// Only one position file exists. All motor operations share this claim,
-/// including a sequence's holds and the time taken to save each position.
 #[derive(Default)]
 pub(crate) struct ScreenJobs {
     state: Mutex<JobState>,
@@ -118,8 +107,6 @@ impl ScreenJobs {
         true
     }
 
-    /// Cancellation wakes a hold or first-axis retry, never a settling motor
-    /// or the second axis after the first has started.
     fn wait_until(&self, deadline: Instant, cancellable: bool) -> Result<()> {
         let mut state = self.state.lock();
         loop {
@@ -241,10 +228,7 @@ fn plan(from: Position, to: Position) -> Vec<Move> {
     )
 }
 
-/// When each motor should have stopped. The motors run concurrently, and a
-/// motor accepts a move only after finishing its previous one, so an accepted
-/// move replaces that motor's estimate. A move that may not have been accepted
-/// can only extend it, because the motor may still be running the previous one.
+/// A motor accepts a move only once idle, so only an accepted move may shorten its estimate.
 #[derive(Default)]
 struct Travel(Vec<(u8, Instant)>);
 
@@ -321,8 +305,7 @@ fn load(file: &PositionFile) -> Option<Position> {
     (matches && saved.position.in_range()).then_some(saved.position)
 }
 
-/// Removes the stored position and syncs its directory, so that a crash or a
-/// power cut while the screen moves cannot bring back a position it has left.
+/// Syncs the directory so a crash during travel cannot restore the old position.
 fn forget(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(clear_failed(e).into()),
@@ -378,8 +361,7 @@ impl std::fmt::Display for NotSent {
 
 impl std::error::Error for NotSent {}
 
-/// Keep the original controller generation without keeping the USB device
-/// open during a wait. Reconnecting under the same id must not resume a job.
+/// Holds the generation, not the device, so a reconnect under the same id cannot resume a job.
 struct Session {
     controller: u64,
     resume: ResumeWatch,
@@ -447,9 +429,7 @@ fn retry_busy(
     }
 }
 
-/// Sends `moves` until one fails and returns when the screen should stop,
-/// along with the failure. Unless its motor stayed busy, a failed move may
-/// have reached the firmware, so it counts as running from when it failed.
+/// A failed move counts as running unless it was never sent or stayed busy.
 fn send_moves(
     moves: &[Move],
     mut send_one: impl FnMut(Move) -> Result<()>,
@@ -467,12 +447,13 @@ fn send_moves(
     (travel.end(), sent)
 }
 
-/// Sends `moves`, then sleeps until the screen should have stopped. It sleeps
-/// after a failed send too, because the moves sent before it keep running and
-/// the failed one may have started.
-fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move]) -> Result<()> {
+/// Waits for the estimated travel even after a failed send, since earlier moves keep running.
+fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move], pause: Duration) -> Result<()> {
     let mut first_axis = true;
     let (end, sent) = send_moves(moves, |mv| {
+        if !first_axis {
+            jobs.wait_until(Instant::now() + pause, false)?;
+        }
         retry_busy(jobs, mv.motor(), first_axis, || {
             let ctrl = session.check(jobs)?;
             ctrl.set_motor_checked(mv, || {
@@ -493,9 +474,7 @@ fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move]) -> Result<()>
     Ok(())
 }
 
-/// Moves the screen with `drive` and stores `target` once `drive` returns.
-/// Until then the stored position is unknown, and a failure or a suspend
-/// leaves it unknown.
+/// The position stays unknown unless `drive` succeeds without a suspend.
 fn track(path: &PositionFile, target: Position, drive: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut resume = ResumeWatch::new();
     forget(&path.path)?;
@@ -591,9 +570,7 @@ fn describe(
     path: &PositionFile,
     jobs: &ScreenJobs,
 ) -> serde_json::Value {
-    // A job forgets the position before it moves and stores the result and any
-    // error before it releases its claim, so a read that overlaps either step
-    // reports moving.
+    // A read overlapping a job's forget or final save must report moving.
     let (moving, generation) = {
         let state = jobs.state.lock();
         (state.moving, state.generation)
@@ -648,7 +625,7 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>, tx: EventSender
     };
     let job = move |jobs: &ScreenJobs| {
         track(&path, CALIBRATED, || {
-            drive(&mut session, jobs, &calibration_moves())
+            drive(&mut session, jobs, &calibration_moves(), CALIBRATION_PAUSE)
         })?;
         jobs.state.lock().calibrated_controller = session.controller;
         info!("HS2 screen calibrated");
@@ -660,9 +637,7 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>, tx: EventSender
     }
 }
 
-/// Advance only after both axes have settled and the new position is saved.
-/// The phase transition and cancellation share a lock, so a cancel during a
-/// hold can never start another waypoint.
+/// Phase changes share the cancel lock, so a cancel during a hold never starts another waypoint.
 fn run_steps(
     path: &PositionFile,
     mut current: Position,
@@ -752,7 +727,7 @@ pub fn run_sequence(
     let run_id = claim.start_sequence(&state.lock().info.instance_id, id, steps.len());
     match spawn("sequence", claim, tx, move |jobs| {
         run_steps(&path, current, &steps, jobs, |moves| {
-            drive(&mut session, jobs, moves)
+            drive(&mut session, jobs, moves, Duration::ZERO)
         })?;
         // A cancelled or final hold has no subsequent command to detect a disconnect.
         session.check(jobs)?;
@@ -1160,9 +1135,6 @@ mod tests {
         );
         assert!(ends_after(end, started, travel_time(tilt_home)));
 
-        // The last calibration move fails just after the homing move started.
-        // Whether or not the firmware took it, the height motor runs at least
-        // until the homing move ends.
         let started = Instant::now();
         let (end, _) = send_moves(&calibration_moves(), failing(height_default, lost_reply));
         assert!(ends_after(end, started, travel_time(height_home)));
