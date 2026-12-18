@@ -2,8 +2,7 @@ use crate::template::ImageFit;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Check the opened descriptor because a prepared file can be replaced
-/// before the streaming worker picks it up. A FIFO must not block shutdown.
+// Checks the opened descriptor since the path can be swapped, and a FIFO must not block shutdown.
 pub fn open_regular_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()

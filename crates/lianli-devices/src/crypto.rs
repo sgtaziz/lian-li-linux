@@ -258,7 +258,7 @@ impl PacketBuilder {
         ranges: &[[u32; 2]],
     ) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(ranges.len() <= 4, "Too many Curve overlay intervals");
-        // The Curve sender writes each X/Y pair in network order from byte 8.
+        // Big-endian start/end pairs in the given order; unused slots stay [0, 0].
         let mut params = [0; 32];
         for (slot, [start, end]) in params.as_chunks_mut::<8>().0.iter_mut().zip(ranges) {
             anyhow::ensure!(start <= end, "Reversed Curve overlay interval");
@@ -401,6 +401,46 @@ mod tests {
         }
     }
     use super::{crc16_ccitt, decrypt_lgbl, is_lgbl};
+
+    fn winusb_plaintext(header: &[u8]) -> Vec<u8> {
+        use des::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+        let mut encrypted = header[..504].to_vec();
+        cbc::Decryptor::<des::Des>::new_from_slices(b"slv3tuzx", b"slv3tuzx")
+            .unwrap()
+            .decrypt_padded_mut::<Pkcs7>(&mut encrypted)
+            .unwrap()
+            .to_vec()
+    }
+
+    #[test]
+    fn hide_ranges_keep_their_order_and_pad_unused_slots() {
+        let mut builder = super::PacketBuilder::new();
+        let header = builder
+            .hide_show_frames_header_winusb(&[[300, 400], [10, 20], [10, 20]])
+            .unwrap();
+        let plain = winusb_plaintext(&header);
+        assert_eq!(plain[0], 0x68);
+        let mut expected = [0u8; 32];
+        for (slot, [start, end]) in [[300u32, 400], [10, 20], [10, 20]].iter().enumerate() {
+            expected[slot * 8..slot * 8 + 4].copy_from_slice(&start.to_be_bytes());
+            expected[slot * 8 + 4..slot * 8 + 8].copy_from_slice(&end.to_be_bytes());
+        }
+        assert_eq!(plain[8..40], expected);
+        assert!(plain[40..].iter().all(|&byte| byte == 0));
+
+        let none = winusb_plaintext(&builder.hide_show_frames_none_header_winusb());
+        assert_eq!(none[0], 0x68);
+        assert!(none[8..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn hide_ranges_reject_more_than_four_pairs() {
+        let mut builder = super::PacketBuilder::new();
+        assert!(builder.hide_show_frames_header_winusb(&[[1, 2]; 4]).is_ok());
+        assert!(builder
+            .hide_show_frames_header_winusb(&[[1, 2]; 5])
+            .is_err());
+    }
 
     #[test]
     fn crc16_empty_is_zero() {

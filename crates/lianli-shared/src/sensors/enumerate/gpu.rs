@@ -16,8 +16,7 @@ struct NvidiaQuery {
 
 type PendingQuery = Mutex<Option<(Arc<NvidiaQuery>, usize)>>;
 
-// A driver stuck in the kernel can delay wait() even after SIGKILL. Callers
-// share one probe and can leave without waiting for its worker to reap it.
+// A driver stuck in the kernel can delay wait() past SIGKILL, so callers share one probe and never wait on its reaping.
 fn query_nvidia(
     pending: &'static PendingQuery,
     stop: &AtomicBool,

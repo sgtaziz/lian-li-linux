@@ -286,8 +286,6 @@ impl RusbBulk {
         Ok(())
     }
 
-    /// Like `write_full`, but a failure reports how much of `data` the device
-    /// accepted and whether it can have received any of it.
     pub fn write_full_counted(
         &self,
         data: &[u8],
@@ -462,20 +460,14 @@ fn read_chunks_until_silence(
     Ok(total)
 }
 
-/// A write that stopped before all of its data was sent.
 #[derive(Debug)]
 pub struct IncompleteWrite {
-    /// Bytes the device accepted before the transfer that failed.
     pub written: usize,
-    /// No byte of the data can have reached the device.
     pub sent_nothing: bool,
     pub error: TransportError,
 }
 
-/// rusb reports a transfer that moved data before it timed out or was
-/// interrupted as a short `Ok`, so those errors mean it moved nothing. The
-/// exception is a timed-out interrupt transfer: rusb drops its count, as it
-/// does for every other error.
+// rusb returns partial bulk timeouts as short Ok, but drops the count of a timed-out interrupt write.
 fn write_counted(
     data: &[u8],
     ep_out_interrupt: bool,

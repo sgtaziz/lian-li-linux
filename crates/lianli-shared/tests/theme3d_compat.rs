@@ -1,5 +1,4 @@
-//! Configs written by this build must still load in v1.3.5. Its `MediaType`
-//! has no 3D theme variant, and an unknown type fails the whole file.
+//! Configs written by this build must still load in v1.3.5, whose `MediaType` has no 3D theme variant.
 
 use lianli_shared::config::LcdConfig;
 use serde::Deserialize;

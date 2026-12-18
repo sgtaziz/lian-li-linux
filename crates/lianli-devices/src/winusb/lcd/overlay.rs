@@ -6,14 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-/// L-Connect pushes an overlay about once a second during H.264 play,
-/// even at buffer level 3-4, so overlays are paced by time alone.
+/// The panel accepts an overlay about once a second at any buffer level, so pacing is time-based.
 pub const OVERLAY_MIN_GAP: Duration = Duration::from_millis(900);
 
 const MAX_OVERLAY_PNG: usize = 1_048_576;
 
-/// The accepted stop token identifies the stream, including while its USB
-/// worker is finishing the previous stream's last chunk.
+/// The owner's stop token tells overlays for the current stream from a finishing previous one.
 #[derive(Default)]
 pub(crate) struct OverlaySlot {
     owner: Option<Arc<AtomicBool>>,
@@ -76,10 +74,7 @@ pub fn overlay_packets(
     Ok(vec![frame_rate, push_png])
 }
 
-/// An overlay that sent nothing is dropped so the video continues. Batches
-/// come about once a second, so `failing` limits that log to the first
-/// failure and the recovery. A packet the panel may hold part of is returned
-/// as an error instead, because nothing may follow it on the stream.
+/// Drops a batch that sent nothing, but fails on a partial packet since nothing may follow it.
 pub(crate) fn send_overlay_packets(
     packets: &[Vec<u8>],
     failing: &mut bool,

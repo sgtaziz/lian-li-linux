@@ -111,8 +111,7 @@ fn queue_control(queue: &mut Vec<PendingCmd>, mut command: PendingCmd) {
     queue.push(command);
 }
 
-/// The `RusbBulk` operations the link and the stream use, so tests can put a
-/// scripted panel in place of the device.
+/// Lets tests replace the device with a scripted panel.
 pub trait LcdBulk: Sized {
     fn open_device(device: Device<UsbContext>) -> Result<Self, TransportError>;
     fn detach_and_configure_with_cancel(
@@ -735,8 +734,7 @@ fn logged_response(
     }
 }
 
-/// Late replies to H2 control commands, which share this pipe, and to HS2
-/// overlay packets carry no buffer level.
+/// Late replies to shared-pipe H2 control commands and HS2 overlays carry no buffer level.
 fn buffer_level(response: &[u8]) -> Option<u8> {
     match response.first()? {
         &CMD_GET_H2_PARAMS | &CMD_SYNC_PUMP_FAN | &CMD_PUSH_RGB_DATA | &CMD_PUSH_PNG
@@ -1390,8 +1388,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         Ok(())
     }
 
-    /// A late PushPng or FrameRate ack can queue ahead of the QueryBlock
-    /// reply, so up to three replies are read and overlay acks are skipped.
+    /// Late overlay acks can queue ahead of the QueryBlock reply.
     fn query_buffer_level(&mut self) -> Option<u8> {
         let header = self.builder.query_buffer_level_header_winusb();
         let mut reply = [0u8; 512];
@@ -1446,7 +1443,6 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
 
     /// Poll QueryBlock at the vendor cadence, with a total wait bound.
     /// Returns the last observed level; callers must check the threshold.
-    /// Fails only when an overlay sent between polls interrupted the stream.
     pub(crate) fn wait_buffer(
         &mut self,
         threshold: u8,
@@ -1542,9 +1538,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         Ok(())
     }
 
-    /// Overlays skip the buffer-level gate of deferred control commands (see
-    /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks
-    /// and between QueryBlock polls while the buffer drains.
+    /// Overlays bypass the buffer-level gate of deferred control commands.
     fn flush_overlay(&mut self, stream: &AtomicBool) -> Result<()> {
         let pending = self
             .transport
@@ -1570,8 +1564,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         timeout: Duration,
     ) -> Result<(), IncompleteWrite> {
         let bulk = link.lock();
-        // Shutdown refuses a packet that has not started, but one that has is
-        // finished even if shutdown starts between short writes.
+        // A packet already started is finished even if shutdown begins mid-write.
         if lianli_transport::usb::shutting_down() {
             return Err(IncompleteWrite {
                 written: 0,
@@ -2055,9 +2048,7 @@ fn tag_interrupted(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// An overlay batch is a playback write, so a packet the panel may hold part
-/// of latches the stream as interrupted, as a failed chunk does. A dropped
-/// batch sent nothing and leaves the stream as it was.
+/// A partially sent overlay latches the stream as interrupted, like a failed chunk.
 fn write_overlay_batch(
     playback: &mut PlaybackState,
     failing: &mut bool,
@@ -2128,7 +2119,7 @@ fn read_stream_chunk(
         count = reader.read(buffer).context("restarting H.264 loop")?;
         anyhow::ensure!(count > 0, "cannot loop an empty H.264 stream");
     }
-    // The Curve sender marks the last chunk of each pass even when rewinding.
+    // Only hide-range themes mark each pass's last chunk; ordinary loops never do.
     let last = !matches!(playback, H264Playback::Continuous) && reader.stream_position()? >= length;
     Ok(Some((count, last)))
 }
@@ -2497,7 +2488,6 @@ mod h264_negotiation_tests {
 
     #[test]
     fn late_overlay_acks_give_no_buffer_credit() {
-        // PushPng ack captured from L-Connect at buffer level 3-4.
         let push_png_ack = [0x66, 0xc8, 0xbf, 0xb6, 0x3b, 0x08, 0x00, 0x00, 0x01];
         assert_eq!(super::buffer_level(&push_png_ack), None);
         let mut frame_rate_ack = [0u8; 9];
@@ -2603,8 +2593,7 @@ mod overlay_interruption_tests {
         CutOff,
     }
 
-    /// Stands in for the panel: records what reaches it and acks StartPlay
-    /// and QueryBlock with the next scripted buffer level.
+    /// Records received commands and acks StartPlay and QueryBlock with scripted levels.
     struct Panel {
         levels: RefCell<VecDeque<u8>>,
         hide_failures: Cell<u8>,
@@ -2776,6 +2765,25 @@ mod overlay_interruption_tests {
     }
 
     #[test]
+    fn ordinary_streams_never_touch_hide_ranges() {
+        for (mode, expected) in [
+            (H264Playback::Once, ["StartPlay"].as_slice()),
+            (
+                H264Playback::Continuous,
+                ["StartPlay", "StopPlay"].as_slice(),
+            ),
+        ] {
+            let stop = AtomicBool::new(false);
+            let mut core = test_core(Panel::new([2], PushPng::SentNothing));
+            core.stream_begin();
+            core.apply_hide_ranges(mode, &stop).unwrap();
+            core.send_h264_chunk(&[0; 4], false, 1, 0, &stop).unwrap();
+            core.stream_end(true, mode, &stop).unwrap();
+            assert_eq!(core.transport.lock().received(), expected);
+        }
+    }
+
+    #[test]
     fn hide_command_retries_once_and_propagates_a_second_write_failure() {
         for failures in [1, 2] {
             let panel = Panel::new([], PushPng::SentNothing);
@@ -2828,8 +2836,7 @@ mod overlay_interruption_tests {
         ] {
             let stop = Arc::new(AtomicBool::new(false));
             let mut core = streaming_with_overlay(Panel::new(levels, PushPng::CutOff), &stop);
-            // The playback latch does not gate GetH2Params, so due telemetry
-            // shows any step that runs after the cut-off.
+            // GetH2Params bypasses the playback latch, exposing any step after the cut-off.
             core.transport.request_stream_telemetry();
             core.last_telemetry_query = None;
             let error = core

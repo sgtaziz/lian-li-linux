@@ -86,8 +86,7 @@ impl LcdConfig {
         self.custom_h264.unwrap_or(true)
     }
 
-    /// A 3D theme is stored as a video entry carrying `theme3d`, so daemons
-    /// without 3D theme support still load the config and play the video.
+    // Stored as a video entry so daemons without 3D theme support still play the video.
     pub fn theme3d_settings(&self) -> Option<&crate::theme3d::Theme3dSettings> {
         match self.media_type {
             MediaType::Video => self.theme3d.as_ref(),
