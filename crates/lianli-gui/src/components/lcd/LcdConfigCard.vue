@@ -170,7 +170,7 @@ function sensorSourceValue(): string {
 }
 function onSensorSource(v: string) {
   const s = ensureSensor();
-  s.source = decodeOption(v) ?? { type: "command", cmd: "" };
+  s.source = decodeOption(v) ?? (s.source.type === "command" ? s.source : { type: "command", cmd: "" });
   const text = gaugeTextForSource(config.sensors, s.source);
   if (text) {
     s.label = text.label;

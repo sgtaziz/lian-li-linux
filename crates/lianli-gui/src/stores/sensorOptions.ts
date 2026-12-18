@@ -93,8 +93,8 @@ export function gaugeTextForSource(
   sensors: SensorInfo[],
   cfg: SensorSourceConfig,
 ): { label: string; unit: string } | null {
-  const json = JSON.stringify(cfg);
-  const sensor = sensors.find((s) => JSON.stringify(sourceToConfig(s.source)) === json);
+  const key = sourceKey(cfg);
+  const sensor = sensors.find((s) => sourceKey(sourceToConfig(s.source)) === key);
   if (!sensor) return null;
   const category = inferSensorCategory(cfg);
   const fallback = sensor.sensor_name?.sensor_name ?? sensor.display_name ?? "";
@@ -133,8 +133,9 @@ export function optionForConfig(
   cfg: SensorSourceConfig | null | undefined,
 ): string {
   if (!cfg) return "";
-  const json = JSON.stringify(cfg);
-  const sensor = sensors.find((s) => JSON.stringify(sourceToConfig(s.source)) === json);
+  if (cfg.type === "command") return "command";
+  const key = sourceKey(cfg);
+  const sensor = sensors.find((s) => sourceKey(sourceToConfig(s.source)) === key);
   return sensor ? JSON.stringify(sensor.source) : "";
 }
 

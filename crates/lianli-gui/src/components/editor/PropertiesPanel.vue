@@ -5,7 +5,7 @@ import { FolderOpen, Plus, Trash2 } from "lucide-vue-next";
 import type { Widget, RGBA, RGB, SensorSourceConfig, SensorRange, GradientStop } from "@/types";
 import { pickMediaFile } from "@/utils/mediaPicker";
 import SensorSelect from "@/components/common/SensorSelect.vue";
-import { SENSOR_CATEGORY_LABELS } from "@/stores/sensorOptions";
+import { SENSOR_CATEGORY_LABELS, sourceKey } from "@/stores/sensorOptions";
 import { useTranslate, type MessageKey } from "@/i18n";
 
 const props = defineProps<{
@@ -284,6 +284,12 @@ function sourceLabel(src: SensorSourceConfig | null | undefined): string {
 
 const UNBOUND = "unbound";
 
+function matchingSourceOption(src: SensorSourceConfig): string | undefined {
+  const key = sourceKey(src);
+  const option = props.sensorOptions.find((o) => o.value !== "command" && sourceKey(JSON.parse(o.value)) === key);
+  return option?.value;
+}
+
 function sourceOptionsFor(key: string) {
   const src = (current.value.kind as any)[key] as SensorSourceConfig | undefined;
   const opts = [...props.sensorOptions];
@@ -293,9 +299,8 @@ function sourceOptionsFor(key: string) {
     return [{ label, value: UNBOUND }, ...opts];
   }
   if (src?.type === "command") return opts;
-  const json = src ? JSON.stringify(src) : "";
-  if (json && !opts.some((o) => o.value === json)) {
-    opts.unshift({ label: sourceLabel(src), value: json });
+  if (src && !matchingSourceOption(src)) {
+    opts.unshift({ label: sourceLabel(src), value: JSON.stringify(src) });
   }
   return opts;
 }
@@ -304,7 +309,8 @@ function sourceSelectValue(key: string): string {
   if (current.value.sensor_category) return UNBOUND;
   const src = (current.value.kind as any)[key] as SensorSourceConfig | undefined;
   if (src?.type === "command") return "command";
-  return src ? JSON.stringify(src) : "";
+  if (!src) return "";
+  return matchingSourceOption(src) ?? JSON.stringify(src);
 }
 
 function onSourceSelect(key: string, v: string) {
