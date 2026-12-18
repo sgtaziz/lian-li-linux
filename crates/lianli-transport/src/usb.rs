@@ -286,6 +286,21 @@ impl RusbBulk {
         Ok(())
     }
 
+    pub fn write_full_counted(
+        &self,
+        data: &[u8],
+        timeout: Duration,
+    ) -> Result<(), IncompleteWrite> {
+        write_counted(data, self.ep_out_interrupt, |rest| {
+            let timeout = transfer_timeout(timeout)?;
+            Ok(self.observe(if self.ep_out_interrupt {
+                self.handle.write_interrupt(self.ep_out, rest, timeout)
+            } else {
+                self.handle.write_bulk(self.ep_out, rest, timeout)
+            })?)
+        })
+    }
+
     pub fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError> {
         let timeout = transfer_timeout(timeout)?;
         if self.ep_in_interrupt {
@@ -445,6 +460,50 @@ fn read_chunks_until_silence(
     Ok(total)
 }
 
+#[derive(Debug)]
+pub struct IncompleteWrite {
+    pub written: usize,
+    pub sent_nothing: bool,
+    pub error: TransportError,
+}
+
+// rusb returns partial bulk timeouts as short Ok, but drops the count of a timed-out interrupt write.
+fn write_counted(
+    data: &[u8],
+    ep_out_interrupt: bool,
+    mut write: impl FnMut(&[u8]) -> Result<usize, TransportError>,
+) -> Result<(), IncompleteWrite> {
+    let mut written = 0;
+    while written < data.len() {
+        match write(&data[written..]) {
+            Ok(0) => {
+                return Err(IncompleteWrite {
+                    written,
+                    sent_nothing: written == 0,
+                    error: TransportError::Write(format!(
+                        "zero-length USB write at offset {written}/{}",
+                        data.len()
+                    )),
+                })
+            }
+            Ok(n) => written += n,
+            Err(error) => {
+                let moved_nothing = match error {
+                    TransportError::Usb(rusb::Error::Interrupted) => true,
+                    TransportError::Usb(rusb::Error::Timeout) => !ep_out_interrupt,
+                    _ => false,
+                };
+                return Err(IncompleteWrite {
+                    written,
+                    sent_nothing: written == 0 && moved_nothing,
+                    error,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Detect whether EP_IN and EP_OUT are interrupt endpoints by reading the
 /// USB descriptor. Returns `(ep_in_is_interrupt, ep_out_is_interrupt)`.
 fn detect_endpoint_types(device: &Device<UsbContext>) -> (bool, bool) {
@@ -597,5 +656,68 @@ mod tests {
             .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn counted_write_finishes_data_split_over_short_transfers() {
+        let data = [0; 10];
+        let mut offsets = Vec::new();
+        let mut accepted = [3, 3, 4].into_iter();
+        write_counted(&data, false, |rest| {
+            offsets.push(data.len() - rest.len());
+            Ok(accepted.next().expect("no transfer once all data is sent"))
+        })
+        .unwrap();
+        assert_eq!(offsets, [0, 3, 6]);
+    }
+
+    #[test]
+    fn counted_write_reports_bytes_accepted_before_the_failing_transfer() {
+        let mut results = [Ok(4), Ok(3), Err(rusb::Error::Timeout.into())].into_iter();
+        let failure = write_counted(&[0; 10], false, |_| {
+            results.next().expect("no transfer after a failure")
+        })
+        .unwrap_err();
+        assert_eq!(failure.written, 7);
+        assert!(!failure.sent_nothing);
+        assert!(matches!(
+            failure.error,
+            TransportError::Usb(rusb::Error::Timeout)
+        ));
+
+        let mut results = [Ok(3), Ok(0)].into_iter();
+        let failure = write_counted(&[0; 10], false, |_| {
+            results.next().expect("no transfer after a failure")
+        })
+        .unwrap_err();
+        assert_eq!(failure.written, 3);
+        assert!(!failure.sent_nothing);
+        assert!(matches!(failure.error, TransportError::Write(_)));
+    }
+
+    #[test]
+    fn counted_write_sent_nothing_only_when_no_byte_can_have_moved() {
+        let first_transfer = |result: Result<usize, TransportError>, ep_out_interrupt| {
+            let mut result = Some(result);
+            let failure = write_counted(&[0; 4], ep_out_interrupt, |_| {
+                result.take().expect("no transfer after a failure")
+            })
+            .unwrap_err();
+            assert_eq!(failure.written, 0);
+            failure.sent_nothing
+        };
+        assert!(first_transfer(Err(rusb::Error::Timeout.into()), false));
+        assert!(!first_transfer(Err(rusb::Error::Timeout.into()), true));
+        assert!(first_transfer(Err(rusb::Error::Interrupted.into()), false));
+        assert!(first_transfer(Err(rusb::Error::Interrupted.into()), true));
+        assert!(first_transfer(Ok(0), false));
+        for error in [
+            rusb::Error::Pipe,
+            rusb::Error::Io,
+            rusb::Error::NoDevice,
+            rusb::Error::Overflow,
+        ] {
+            assert!(!first_transfer(Err(error.into()), false), "{error}");
+        }
     }
 }

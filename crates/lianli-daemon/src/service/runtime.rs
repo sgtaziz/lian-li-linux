@@ -3,6 +3,7 @@ use super::renderers::{
     AsyncVideoPlayer,
 };
 use super::source_preparation::{PreparedSource, SourceRequest, SourceResult};
+use super::theme3d_source::Theme3dSource;
 use super::DaemonEvent;
 use lianli_devices::crypto::PacketBuilder;
 use lianli_devices::slv3_lcd::Slv3LcdDevice;
@@ -606,6 +607,7 @@ pub(super) enum LcdThreadMsg {
         looping: bool,
         fps: f32,
         stop: Arc<AtomicBool>,
+        hide_ranges: Vec<[u32; 2]>,
     },
     StreamH264Reader(LiveH264Output, f32, Arc<AtomicBool>),
     SwitchDesktop(std::sync::mpsc::SyncSender<anyhow::Result<()>>),
@@ -768,6 +770,7 @@ impl FrameDelivery {
 
 pub(super) struct ThreadedWinUsbSender {
     shares_cooling: bool,
+    hs2_oled_curve: bool,
     transport: Option<lianli_devices::winusb::lcd::SharedTransport>,
     tx: std::sync::mpsc::SyncSender<LcdThreadMsg>,
     stream_control: Arc<StreamControl>,
@@ -803,6 +806,7 @@ impl ThreadedWinUsbSender {
     }
     pub(super) fn new(mut device: WinUsbLcdDevice, index: usize) -> Self {
         let shares_cooling = device.shares_cooling_transport();
+        let hs2_oled_curve = *device.screen_info() == ScreenInfo::HYDROSHIFT2_OLED_CURVE;
         let transport = Some(device.shared_transport());
         let (tx, rx) = std::sync::mpsc::sync_channel::<LcdThreadMsg>(2);
         let stream_control = Arc::new(StreamControl::default());
@@ -842,6 +846,7 @@ impl ThreadedWinUsbSender {
                         looping,
                         fps,
                         stop,
+                        hide_ranges,
                     } => {
                         if stop.load(Ordering::Acquire) || closing_clone.load(Ordering::Acquire) {
                             continue;
@@ -850,7 +855,12 @@ impl ThreadedWinUsbSender {
                             continue;
                         };
                         device.observe_h264_transfer(observer);
-                        if let Err(e) = device.stream_h264(&path, looping, &stop, fps) {
+                        let result = if hide_ranges.is_empty() {
+                            device.stream_h264(&path, looping, &stop, fps)
+                        } else {
+                            device.stream_curve_theme(&path, looping, &stop, fps, &hide_ranges)
+                        };
+                        if let Err(e) = result {
                             worker_control.failed(
                                 &stop,
                                 StreamFailure::from_error(
@@ -929,6 +939,7 @@ impl ThreadedWinUsbSender {
         Self {
             transport,
             shares_cooling,
+            hs2_oled_curve,
             tx,
             stream_control,
             frame_delivery: Arc::new(FrameDelivery::default()),
@@ -938,7 +949,30 @@ impl ThreadedWinUsbSender {
         }
     }
 
-    fn stream_h264(&self, path: PathBuf, looping: bool, fps: f32) -> anyhow::Result<()> {
+    pub(super) fn shared_transport(&self) -> Option<lianli_devices::winusb::lcd::SharedTransport> {
+        self.transport.clone()
+    }
+
+    pub(super) fn is_hs2_oled_curve(&self) -> bool {
+        self.hs2_oled_curve
+    }
+
+    pub(super) fn stream_h264(
+        &self,
+        path: PathBuf,
+        looping: bool,
+        fps: f32,
+    ) -> anyhow::Result<Arc<AtomicBool>> {
+        self.stream_theme(path, looping, fps, &[])
+    }
+
+    pub(super) fn stream_theme(
+        &self,
+        path: PathBuf,
+        looping: bool,
+        fps: f32,
+        hide_ranges: &[[u32; 2]],
+    ) -> anyhow::Result<Arc<AtomicBool>> {
         self.stream_control.submit(None, |stop| {
             self.tx
                 .try_send(LcdThreadMsg::StreamH264 {
@@ -946,10 +980,10 @@ impl ThreadedWinUsbSender {
                     looping,
                     fps,
                     stop,
+                    hide_ranges: hide_ranges.to_vec(),
                 })
                 .map_err(|e| anyhow::anyhow!("LCD file stream was not accepted: {e}"))
-        })?;
-        Ok(())
+        })
     }
 
     fn stream_h264_reader(&self, stdout: LiveH264Output, fps: f32) -> anyhow::Result<()> {
@@ -1837,6 +1871,7 @@ impl ActiveTarget {
             },
             encoder: match &self.playback_asset.kind {
                 MediaAssetKind::H264Stream { encoder, .. } => encoder.clone(),
+                MediaAssetKind::Theme3d { asset } => asset.encoder_status(),
                 _ => self.media.encoder_status(),
             },
         }
@@ -2558,6 +2593,7 @@ fn make_frame_source(
         MediaAssetKind::Sensor { .. } | MediaAssetKind::Custom { .. } => {
             anyhow::bail!("Media source requires background preparation")
         }
+        MediaAssetKind::Theme3d { asset } => Box::new(Theme3dSource::new(Arc::clone(asset))),
     })
 }
 
@@ -2819,6 +2855,7 @@ mod tests {
             "us88".into(),
             LcdBackend::WinUsb(ThreadedWinUsbSender {
                 shares_cooling: false,
+                hs2_oled_curve: false,
                 transport: None,
                 tx,
                 stream_control: Arc::new(StreamControl::default()),
@@ -2875,6 +2912,7 @@ mod tests {
             "us88".into(),
             LcdBackend::WinUsb(ThreadedWinUsbSender {
                 shares_cooling: false,
+                hs2_oled_curve: false,
                 transport: None,
                 tx: std::sync::mpsc::sync_channel(1).0,
                 stream_control: Arc::new(StreamControl::default()),
@@ -2958,6 +2996,7 @@ mod tests {
                 "same-device".into(),
                 LcdBackend::WinUsb(ThreadedWinUsbSender {
                     shares_cooling: false,
+                    hs2_oled_curve: false,
                     transport: None,
                     tx,
                     stream_control: Arc::new(StreamControl::default()),
@@ -2998,6 +3037,7 @@ mod tests {
         tx.send(LcdThreadMsg::SetBrightness(40)).unwrap();
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3085,6 +3125,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::sync_channel(2);
         let mut sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3141,6 +3182,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3149,8 +3191,7 @@ mod tests {
             closing: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        sender.stream_h264("current".into(), true, 20.0).unwrap();
-        let current = sender.stream_control.current.lock().clone();
+        let current = sender.stream_h264("current".into(), true, 20.0).unwrap();
         let observer = sender.stream_control.transfer_observer(&current).unwrap();
         observer.store(true, Ordering::Release);
         sender
@@ -3186,6 +3227,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3209,6 +3251,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(3);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: true,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3217,29 +3260,39 @@ mod tests {
             closing: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        sender.stream_h264("old".into(), true, 20.0).unwrap();
+        sender
+            .stream_theme("old".into(), true, 20.0, &[[10, 20]])
+            .unwrap();
         sender.stream_control.cancel();
         sender.set_brightness(37).unwrap();
         sender.stream_h264("new".into(), true, 20.0).unwrap();
         let LcdThreadMsg::StreamH264 {
-            path, stop: old, ..
+            path,
+            stop: old,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected old stream")
         };
         assert_eq!(path, PathBuf::from("old"));
+        assert_eq!(hide_ranges, [[10, 20]]);
         assert!(old.load(Ordering::Acquire));
         assert!(matches!(
             rx.try_recv().unwrap(),
             LcdThreadMsg::SetBrightness(37)
         ));
         let LcdThreadMsg::StreamH264 {
-            path, stop: new, ..
+            path,
+            stop: new,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected replacement stream")
         };
         assert_eq!(path, PathBuf::from("new"));
+        assert!(hide_ranges.is_empty());
         assert!(!new.load(Ordering::Acquire));
         assert!(sender.stream_control.restart(&old).is_none());
         assert!(!new.load(Ordering::Acquire));
@@ -3253,6 +3306,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3676,6 +3730,7 @@ mod tests {
         });
         let mut sender = ThreadedWinUsbSender {
             shares_cooling: false,
+            hs2_oled_curve: false,
             transport: None,
             tx,
             stream_control,
@@ -4499,5 +4554,41 @@ mod tests {
         source.mark_sent();
         assert_eq!(source.next_frame(), None);
         assert_eq!(source.next_frame(), None);
+    }
+
+    #[test]
+    fn theme3d_source_refuses_a_winusb_lcd_that_is_not_the_hs2() {
+        let dir = tempfile::tempdir().unwrap();
+        let theme_json = dir.path().join("theme.json");
+        std::fs::write(
+            &theme_json,
+            r#"{"version":1,"id":"t","name":"t","fps":25.0,"video":"video.h264",
+              "video_mp4":"video.mp4","preview":"preview.jpg","hide_ranges":[[150,308]],
+              "labels":[],"units":[],"slots":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("video.h264"), [0, 0, 0, 1]).unwrap();
+        let asset = Arc::new(lianli_media::Theme3dAsset::load(&theme_json, None, &[]).unwrap());
+        let (tx, queued) = std::sync::mpsc::sync_channel(2);
+        let lcd = LcdBackend::WinUsb(ThreadedWinUsbSender {
+            shares_cooling: false,
+            hs2_oled_curve: false,
+            transport: None,
+            tx,
+            stream_control: Arc::new(StreamControl::default()),
+            frame_delivery: Arc::new(FrameDelivery::default()),
+            deferred_brightness: Arc::default(),
+            closing: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        });
+        let mut source = Theme3dSource::new(asset);
+        assert!(source.is_autonomous());
+        let error = source.start(&lcd).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "3D themes need the HydroShift II OLED Curve"
+        );
+        assert!(queued.try_recv().is_err());
+        assert!(source.retirement_complete());
     }
 }

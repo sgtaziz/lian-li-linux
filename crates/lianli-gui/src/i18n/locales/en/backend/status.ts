@@ -1,5 +1,7 @@
 export default {
   media: {
+    themeH264Disabled: "H.264 is disabled for this screen. Playing the video without overlays. Turn on H.264 to restore the 3D theme.",
+    themeVideoOnly: "The 3D theme is missing from this service’s library. Playing the video without overlays. Import the theme for this service, then retry.",
     preparationStopped: "Media preparation stopped before producing a result. Save again to retry.",
     initializationFailed: "LCD initialization failed: {error}. Restart the daemon to retry initialization.",
     attachmentFailed: "Media attachment failed: {error}",

@@ -2,6 +2,8 @@ import type en from "../../en/backend/status";
 
 const messages: typeof en = {
   media: {
+    themeH264Disabled: "H.264 está desactivado para esta pantalla. El video se reproduce sin indicadores. Activa H.264 para restaurar el tema 3D.",
+    themeVideoOnly: "Falta el tema 3D en la biblioteca de este servicio. El video se reproduce sin indicadores. Importa el tema para este servicio y vuelve a intentarlo.",
     preparationStopped:
       "La preparación del contenido se detuvo sin producir un resultado. Guarda de nuevo para reintentar.",
     initializationFailed:

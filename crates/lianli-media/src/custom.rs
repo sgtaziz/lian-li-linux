@@ -6,7 +6,7 @@
 //! [`widgets`], shared helpers under [`helpers`].
 
 mod geometry;
-mod helpers;
+pub(crate) mod helpers;
 mod history;
 mod widgets;
 

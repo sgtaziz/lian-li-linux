@@ -15,6 +15,9 @@ pub mod sensor;
 pub mod startup_image;
 mod temporary_media;
 pub use temporary_media::TemporaryMedia;
+pub mod theme3d;
+pub mod theme_import;
+pub use theme3d::Theme3dAsset;
 pub mod validation;
 pub mod video;
 
@@ -28,7 +31,7 @@ use lianli_shared::config::{ConfigKey, LcdConfig};
 use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::{LcdTemplate, TemplateBackground};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,6 +65,9 @@ pub enum MediaAssetKind {
     Custom {
         asset: Arc<CustomAsset>,
     },
+    Theme3d {
+        asset: Arc<Theme3dAsset>,
+    },
 }
 
 impl PartialEq for MediaAsset {
@@ -83,6 +89,11 @@ pub fn prepare_media_asset(
 ) -> Result<MediaAssetKind, MediaError> {
     let control = control.into();
     control.check()?;
+    if cfg.theme3d_settings().is_some() {
+        return Err(MediaError::InvalidConfig(
+            "3D theme entries are prepared with prepare_theme3d_asset".into(),
+        ));
+    }
     if cfg.media_type != MediaType::Custom {
         let dependencies = lianli_shared::media_dependencies::lcd_dependencies(cfg, user_templates)
             .map_err(|error| MediaError::InvalidConfig(error.to_string()))?;
@@ -238,4 +249,46 @@ pub fn prepare_media_asset(
             Ok(MediaAssetKind::Custom { asset })
         }
     }
+}
+
+pub fn prepare_theme3d_asset<'a>(
+    cfg: &LcdConfig,
+    library: &Path,
+    screen: &ScreenInfo,
+    default_fps: f32,
+    sensors: impl FnOnce() -> &'a [SensorInfo],
+    control: impl Into<PreparationControl>,
+) -> Result<MediaAssetKind, MediaError> {
+    let control = control.into();
+    control.check()?;
+    let settings = cfg
+        .theme3d_settings()
+        .ok_or_else(|| MediaError::InvalidConfig("LCD entry is not a 3D theme".into()))?;
+    let dependencies = lianli_shared::media_dependencies::lcd_dependencies(cfg, &[])
+        .map_err(|error| MediaError::InvalidConfig(error.to_string()))?;
+    asset_access::validate_dependencies(&dependencies, &control)?;
+    let curve = ScreenInfo {
+        h264: screen.h264,
+        ..ScreenInfo::HYDROSHIFT2_OLED_CURVE
+    };
+    if *screen != curve {
+        return Err(MediaError::InvalidConfig(
+            "3D themes need the HydroShift II OLED Curve".into(),
+        ));
+    }
+    if !screen.h264 {
+        return Err(MediaError::InvalidConfig(
+            "3D themes need H.264 streaming. Turn on 'Use H.264' for this screen on the Devices page"
+                .into(),
+        ));
+    }
+    let theme_json = lianli_shared::theme3d::resolve_manifest(library, settings)
+        .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
+    control.check()?;
+    let mut asset = Theme3dAsset::load_with_sensors(&theme_json, Some(settings), sensors)?;
+    control.check()?;
+    asset.limit_fps(default_fps, screen, &control)?;
+    Ok(MediaAssetKind::Theme3d {
+        asset: Arc::new(asset),
+    })
 }

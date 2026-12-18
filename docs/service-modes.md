@@ -15,6 +15,7 @@ missing process visibility or changing ownership is reported as unverified.
 Settings provides Start, Stop and Restart for native and managed Distrobox services.
 These actions retain startup settings. The mode selector switches exclusive startup selection and offers either
 copying current settings/media or using the destination account's saved settings.
+Copying also adds the [3D themes](curve-themes.md) that saved LCD entries use.
 Save or discard pending edits and close the template editor before switching.
 
 On a fresh native install, the setup popup offers User (at login) and System (at

@@ -51,6 +51,8 @@ pub struct LcdConfig {
     pub brightness: Option<u8>,
     #[serde(default, skip_serializing_if = "MediaFraming::is_default")]
     pub framing: MediaFraming,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme3d: Option<crate::theme3d::Theme3dSettings>,
 }
 
 impl LcdConfig {
@@ -82,6 +84,14 @@ impl LcdConfig {
 
     pub fn custom_h264(&self) -> bool {
         self.custom_h264.unwrap_or(true)
+    }
+
+    // Stored as a video entry so daemons without 3D theme support still play the video.
+    pub fn theme3d_settings(&self) -> Option<&crate::theme3d::Theme3dSettings> {
+        match self.media_type {
+            MediaType::Video => self.theme3d.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn device_id(&self) -> String {

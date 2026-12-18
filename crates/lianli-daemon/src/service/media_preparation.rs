@@ -1,8 +1,13 @@
 use super::DaemonEvent;
-use lianli_media::{prepare_media_asset, MediaAsset, MediaAssetKind, PreparationControl};
+use lianli_media::{
+    prepare_media_asset, prepare_theme3d_asset, MediaAsset, MediaAssetKind, PreparationControl,
+};
 use lianli_shared::config::{ConfigKey, LcdConfig};
+use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::LcdTemplate;
+use std::cell::OnceCell;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -17,6 +22,7 @@ pub(super) struct MediaTarget {
 
 pub(super) struct MediaJob {
     pub index: usize,
+    pub cached_fallback: Option<Arc<MediaAsset>>,
     pub config: LcdConfig,
     pub key: ConfigKey,
     pub target: MediaTarget,
@@ -29,6 +35,7 @@ pub(super) struct PreparationRequest {
     pub templates: Vec<LcdTemplate>,
     pub default_fps: f32,
     pub hardware_video: bool,
+    pub theme3d_library: PathBuf,
     pub catalog_runtime: Arc<crate::catalog_references::RuntimeReferences>,
 }
 
@@ -169,15 +176,11 @@ fn prepare(
     }) else {
         return;
     };
-    let sensors = if request.jobs.iter().any(|job| {
-        matches!(
-            job.config.media_type,
-            lianli_shared::media::MediaType::Sensor | lianli_shared::media::MediaType::Custom
-        )
-    }) {
-        lianli_shared::sensors::enumerate_sensors()
-    } else {
-        Vec::new()
+    let sensors = OnceCell::new();
+    let discover = || {
+        sensors
+            .get_or_init(lianli_shared::sensors::enumerate_sensors)
+            .as_slice()
     };
     for job in request.jobs {
         let control = control.next_asset();
@@ -194,35 +197,61 @@ fn prepare(
                     lianli_shared::media_dependencies::stored_lcd_dependencies(&job.config)
                 });
         usage.record(&dependencies);
-        let result = prepare_media_asset(
+        let fallback = theme_video_fallback(
             &job.config,
-            request.default_fps,
-            &screen,
-            screen.h264,
-            &sensors,
-            &request.templates,
-            &control,
-        )
-        .and_then(|kind| {
-            control.check()?;
-            let stream_fps = match &kind {
-                MediaAssetKind::Custom { asset } => asset.render_fps(),
-                _ => job
-                    .config
-                    .fps
-                    .unwrap_or(request.default_fps)
-                    .min(request.default_fps)
-                    .min(screen.max_fps as f32)
-                    .max(1.0),
-            };
-            Ok(Arc::new(MediaAsset {
-                kind,
-                config_key: job.key,
-                stream_fps,
-                hardware_video: request.hardware_video,
-            }))
-        })
-        .map_err(|error| error.to_string().chars().take(2048).collect());
+            &request.theme3d_library,
+            &job.target.screen,
+            job.h264,
+        );
+        let config = fallback.as_ref().unwrap_or(&job.config);
+        let prepared = if let Some(asset) = job.cached_fallback.filter(|_| fallback.is_some()) {
+            // Retrying an absent library should not re-encode the same managed video.
+            Ok(asset.kind.clone())
+        } else if config.theme3d_settings().is_some() {
+            prepare_theme3d_asset(
+                config,
+                &request.theme3d_library,
+                &screen,
+                request.default_fps,
+                discover,
+                &control,
+            )
+        } else {
+            prepare_media_asset(
+                config,
+                request.default_fps,
+                &screen,
+                screen.h264,
+                if matches!(config.media_type, MediaType::Sensor | MediaType::Custom) {
+                    discover()
+                } else {
+                    &[]
+                },
+                &request.templates,
+                &control,
+            )
+        };
+        let result = prepared
+            .and_then(|kind| {
+                control.check()?;
+                let stream_fps = match &kind {
+                    MediaAssetKind::Theme3d { asset } => asset.fps(),
+                    MediaAssetKind::Custom { asset } => asset.render_fps(),
+                    _ => config
+                        .fps
+                        .unwrap_or(request.default_fps)
+                        .min(request.default_fps)
+                        .min(screen.max_fps as f32)
+                        .max(1.0),
+                };
+                Ok(Arc::new(MediaAsset {
+                    kind,
+                    config_key: job.key,
+                    stream_fps,
+                    hardware_video: request.hardware_video,
+                }))
+            })
+            .map_err(|error| error.to_string().chars().take(2048).collect());
         usage.record(&dependencies);
         if !deliver(
             sender,
@@ -242,6 +271,36 @@ fn prepare(
             return;
         }
     }
+}
+
+// Keeps the saved theme settings so a later library import restores the overlay.
+fn theme_video_fallback(
+    config: &LcdConfig,
+    library: &std::path::Path,
+    screen: &ScreenInfo,
+    h264: bool,
+) -> Option<LcdConfig> {
+    let settings = config.theme3d_settings()?;
+    if *screen != ScreenInfo::HYDROSHIFT2_OLED_CURVE {
+        return None;
+    }
+    let name = std::path::Path::new(&settings.theme);
+    if name.file_name()? != name.as_os_str() || config.path.is_none() {
+        return None;
+    }
+    if h264 {
+        let err = library.join(name).symlink_metadata().err()?;
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return None;
+        }
+    }
+    let mut video = config.clone();
+    video.theme3d = None;
+    // Theme MP4s are in the panel's native orientation; hidden settings from an earlier selection must not apply.
+    video.orientation = 0.0;
+    video.framing = Default::default();
+    video.fps = None;
+    Some(video)
 }
 
 fn deliver(
@@ -282,7 +341,41 @@ mod tests {
             templates: Vec::new(),
             default_fps: 30.0,
             hardware_video: false,
+            theme3d_library: PathBuf::from("/nonexistent/3d-themes"),
         }
+    }
+
+    #[test]
+    fn a_theme_uses_plain_video_when_the_library_is_missing_or_h264_is_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config: LcdConfig = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": "managed.mp4", "theme3d": {"theme": "sample"}
+        }))
+        .unwrap();
+        config.orientation = 180.0;
+        config.framing.zoom = 2.0;
+        config.fps = Some(10.0);
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let fallback = theme_video_fallback(&config, dir.path(), &curve, true).unwrap();
+        assert_eq!(fallback.path, config.path);
+        assert!(fallback.theme3d_settings().is_none());
+        assert_eq!(config.theme3d_settings().unwrap().theme, "sample");
+        assert_eq!(fallback.orientation, 0.0);
+        assert!(fallback.framing.is_default());
+        assert_eq!(fallback.fps, None);
+        assert_eq!(config.orientation, 180.0);
+        assert_eq!(config.framing.zoom, 2.0);
+        std::fs::create_dir(dir.path().join("sample")).unwrap();
+        assert!(theme_video_fallback(&config, dir.path(), &curve, true).is_none());
+        assert!(
+            theme_video_fallback(&config, dir.path(), &ScreenInfo::WIRELESS_LCD, false).is_none()
+        );
+        let jpeg = theme_video_fallback(&config, dir.path(), &curve, false).unwrap();
+        assert_eq!(jpeg.path, config.path);
+        assert!(jpeg.theme3d_settings().is_none());
+        config.theme3d.as_mut().unwrap().theme = "../outside".into();
+        assert!(theme_video_fallback(&config, dir.path(), &curve, true).is_none());
+        assert!(theme_video_fallback(&config, dir.path(), &curve, false).is_none());
     }
 
     #[test]

@@ -368,4 +368,25 @@ mod tests {
         lcd.path = Some("x".repeat(4097).into());
         assert!(validate_dependency_paths(&lcd_dependencies(&lcd, &[]).unwrap()).is_err());
     }
+
+    #[test]
+    fn theme3d_entry_depends_on_its_video_only() {
+        let video = PathBuf::from("/library/3D9tech/video.mp4");
+        let mut config: LcdConfig = serde_json::from_value(serde_json::json!({
+            "type": "video", "index": 0, "path": video,
+            "theme3d": {"theme": "3D9tech", "slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
+        }))
+        .unwrap();
+        assert!(config.theme3d_settings().is_some());
+        let summary = |dependencies: Vec<AssetDependency>| -> Vec<_> {
+            dependencies.into_iter().map(|d| (d.path, d.kind)).collect()
+        };
+        let expected = vec![(video.clone(), AssetKind::Video)];
+        assert_eq!(summary(lcd_dependencies(&config, &[]).unwrap()), expected);
+        assert_eq!(summary(stored_lcd_dependencies(&config)), expected);
+
+        config.path = None;
+        let error = lcd_dependencies(&config, &[]).unwrap_err();
+        assert_eq!(error.message.key, "status.mediaAccess.noMediaPath");
+    }
 }

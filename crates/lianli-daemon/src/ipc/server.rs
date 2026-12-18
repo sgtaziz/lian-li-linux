@@ -53,6 +53,8 @@ pub struct DaemonState {
     pub media_retry_pending: bool,
     pub catalog_install: Arc<Mutex<Option<lianli_shared::template::catalog::CatalogInstallStatus>>>,
     pub catalog_control: Arc<super::catalog::CatalogControl>,
+    pub theme3d_import: Arc<Mutex<Option<lianli_shared::theme3d::Theme3dImportStatus>>>,
+    pub theme3d_import_control: lianli_media::PreparationControl,
     pub catalog_runtime: Arc<crate::catalog_references::RuntimeReferences>,
     pub catalog_review: Arc<Mutex<Option<lianli_shared::template::catalog::CatalogReviewStatus>>>,
     pub managed_review: Arc<Mutex<Option<lianli_shared::template::catalog::CatalogReviewStatus>>>,
@@ -144,6 +146,8 @@ impl DaemonState {
             media_retry_pending: false,
             catalog_install: Default::default(),
             catalog_control: Default::default(),
+            theme3d_import: Default::default(),
+            theme3d_import_control: lianli_media::PreparationControl::new(false),
             catalog_runtime: Default::default(),
             catalog_review: Default::default(),
             managed_review: Default::default(),
@@ -297,6 +301,9 @@ fn handle_connection(
                     unsafe { libc::geteuid() },
                     || signal_hook::low_level::raise(signal_hook::consts::SIGTERM),
                 )
+            }
+            Ok(IpcRequest::StartTheme3dImport { .. }) if peer_uid != unsafe { libc::geteuid() } => {
+                super::theme3d::owner_only()
             }
             Ok(request) => match write_gate.guard(&request) {
                 Ok(permit) => {
@@ -683,6 +690,20 @@ fn handle_request(
         }
 
         IpcRequest::GetLcdTemplates => super::templates::get(state),
+        IpcRequest::List3dThemes => {
+            let (library, user) = {
+                let state = state.lock();
+                (
+                    lianli_shared::theme3d::library_folder(&state.config_path),
+                    state.info.mode == DaemonMode::User,
+                )
+            };
+            super::theme3d::list(&library, user)
+        }
+        IpcRequest::StartTheme3dImport { source } => {
+            super::theme3d::start_import(state, tx, source)
+        }
+        IpcRequest::GetTheme3dImportStatus => super::theme3d::import_status(state),
         IpcRequest::SetLcdTemplates { templates } => super::templates::set(state, tx, templates),
         IpcRequest::MergeLcdTemplates { originals, copies } => {
             super::templates::merge(state, tx, originals, copies)

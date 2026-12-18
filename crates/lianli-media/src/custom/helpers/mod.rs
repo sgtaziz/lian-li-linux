@@ -5,8 +5,9 @@ mod fonts;
 mod formatting;
 mod text;
 
+pub(crate) use drawing::fast_overlay;
 pub(super) use drawing::{
-    blit_with_opacity, draw_annulus, fast_overlay, fast_resize_rgba, fill_rect_clipped_rounded,
+    blit_with_opacity, draw_annulus, fast_resize_rgba, fill_rect_clipped_rounded,
     fill_rounded_rect, fit_image, range_color, range_color_blended, unit_interval,
 };
 pub(super) use fonts::{load_font_from_disk, resolve_font};
@@ -17,7 +18,7 @@ use lianli_shared::media::SensorSourceConfig;
 use lianli_shared::sensors::{resolve_sensor, ResolvedSensor, SensorInfo};
 use lianli_shared::template::Widget;
 
-pub(super) fn resolve_sensor_source(
+pub(crate) fn resolve_sensor_source(
     source: &SensorSourceConfig,
     all_sensors: &[SensorInfo],
 ) -> Option<ResolvedSensor> {

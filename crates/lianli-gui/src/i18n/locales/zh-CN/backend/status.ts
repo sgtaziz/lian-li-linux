@@ -2,6 +2,8 @@ import type en from "../../en/backend/status";
 
 const messages: typeof en = {
   media: {
+    themeH264Disabled: "此屏幕已停用 H.264。当前仅播放视频，不显示叠加的读数。请启用 H.264 以恢复 3D 主题。",
+    themeVideoOnly: "此服务的素材库中缺少该 3D 主题。当前仅播放视频，不显示叠加的读数。请为此服务导入主题后重试。",
     preparationStopped: "媒体准备在生成结果前已停止。请再次保存以重试。",
     initializationFailed: "LCD 初始化失败：{error}。请重启守护进程以重试初始化。",
     attachmentFailed: "媒体挂载失败：{error}",

@@ -6,6 +6,7 @@ import { useConfigStore } from "@/stores/config";
 import { useDevicesStore } from "@/stores/devices";
 import { useDeviceNamesStore } from "@/stores/deviceNames";
 import { lcdEntryKey, resolveLcdDevice } from "@/utils/lcdSelection";
+import { isTheme3d } from "@/utils/theme3dEntry";
 import type { LcdConfig, LcdTemplate } from "@/types";
 import { useTranslate, type MessageKey } from "@/i18n";
 
@@ -27,6 +28,7 @@ function screenName(entry: LcdConfig): string {
 
 const incomplete = computed(() =>
   props.lcds.flatMap((entry) => {
+    if (isTheme3d(entry) && !entry.path) return [t("lcd.managedImport.chooseTheme3d", { screen: screenName(entry) })];
     if (["image", "gif", "video"].includes(entry.type) && !entry.path) return [t("lcd.managedImport.chooseFile", { screen: screenName(entry) })];
     if (entry.type === "custom" && !entry.template_id) return [t("lcd.managedImport.chooseTemplate", { screen: screenName(entry) })];
     return [];

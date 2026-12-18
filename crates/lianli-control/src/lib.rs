@@ -51,6 +51,7 @@ pub mod storage_health;
 pub mod switch_job;
 pub mod switch_journal;
 mod system_recovery;
+mod theme_transfer;
 mod transfer_channel;
 pub mod transfer_cleanup;
 pub mod ui_text;

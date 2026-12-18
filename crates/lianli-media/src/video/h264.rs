@@ -38,6 +38,13 @@ pub fn encode_h264(
     Ok((path, temp, fps))
 }
 
+type EncodedVideo = (
+    PathBuf,
+    TemporaryMedia,
+    f32,
+    lianli_shared::ipc::MediaEncoderStatus,
+);
+
 pub fn encode_h264_with_status(
     input: &Path,
     fps: f32,
@@ -45,28 +52,30 @@ pub fn encode_h264_with_status(
     framing: &MediaFraming,
     screen: &ScreenInfo,
     control: impl Into<PreparationControl>,
-) -> Result<
-    (
-        PathBuf,
-        TemporaryMedia,
-        f32,
-        lianli_shared::ipc::MediaEncoderStatus,
-    ),
-    MediaError,
-> {
-    let control = control.into();
+) -> Result<EncodedVideo, MediaError> {
+    encode_file(
+        input,
+        fps,
+        orientation,
+        framing,
+        screen,
+        &control.into(),
+        None,
+    )
+}
+
+pub(crate) fn encode_file(
+    input: &Path,
+    fps: f32,
+    orientation: f32,
+    framing: &MediaFraming,
+    screen: &ScreenInfo,
+    control: &PreparationControl,
+    raw_fps: Option<f32>,
+) -> Result<EncodedVideo, MediaError> {
     control.check()?;
     let mut temp = TemporaryMedia::new(MAX_TRANSCODE_BYTES)?;
     let output = temp.path().join("stream.h264");
-
-    let is_image = matches!(
-        input
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .as_deref(),
-        Some("jpg" | "jpeg" | "png" | "bmp" | "webp" | "tiff")
-    );
 
     let (rw, rh) = render_dimensions(screen, orientation);
     let mut vf_parts = vec![super::ffmpeg::framing_filter(framing, rw, rh)];
@@ -90,7 +99,7 @@ pub fn encode_h264_with_status(
     let mut last_stderr: Option<String> = None;
     for kind in encoder_chain(control.hardware_video) {
         let mut command =
-            encode_command(input, &vf, &fps_str, &bitrate_str, *kind, &output, is_image);
+            encode_command(input, &vf, &fps_str, &bitrate_str, *kind, &output, raw_fps);
         let output_limit = limit_output_file(&mut command, MAX_TRANSCODE_BYTES)?;
         let result = control.output(command, ENCODE_TIMEOUT).and_then(|result| {
             check_output_limit(&output, result.status, output_limit)?;
@@ -385,11 +394,29 @@ fn encode_command(
     bitrate_str: &str,
     kind: EncoderKind,
     output: &Path,
-    loop_image: bool,
+    raw_fps: Option<f32>,
 ) -> Command {
     let mut args: Vec<String> = vec!["-y".into(), "-loglevel".into(), "error".into()];
     args.extend(hwaccel_input_args(kind));
-    if loop_image {
+    if let Some(fps) = raw_fps {
+        args.extend([
+            "-protocol_whitelist".into(),
+            "file".into(),
+            "-max_pixels".into(),
+            "4194304".into(),
+            "-r".into(),
+            fps.to_string(),
+            "-f".into(),
+            "h264".into(),
+        ]);
+    } else if matches!(
+        input
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .as_deref(),
+        Some("jpg" | "jpeg" | "png" | "bmp" | "webp" | "tiff")
+    ) {
         args.extend(["-loop".into(), "1".into(), "-t".into(), "1".into()]);
     }
     args.extend(["-i".into(), input.to_string_lossy().into_owned()]);

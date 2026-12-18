@@ -71,6 +71,13 @@ const messages: typeof en = {
     duplicateCopyIds: "复制的模板 ID 必须唯一",
     changedSinceCopy: "模板“{id}”已更改。请重新加载并检查后再保存复制的路径。",
   },
+  theme3d: {
+    importOwnerOnly: "只有运行此守护进程的账户才能导入 3D 主题。请使用用户服务导入，然后切换服务。",
+    importPathInvalid: "请选择主题文件夹的绝对路径",
+    importStopping: "守护进程正在停止。无法导入 3D 主题",
+    importRunning: "已有 3D 主题导入正在进行。请等待其完成。",
+    importFailed: "无法导入 3D 主题。{error}",
+  },
   catalog: {
     inspectionRunning: "媒体存储检查已在进行中。请稍后重试",
     inventoryIncomplete: "媒体存储清单不完整：{error}",

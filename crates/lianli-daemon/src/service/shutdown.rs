@@ -9,7 +9,11 @@ impl ServiceManager {
         };
 
         info!("shutdown: begin");
-        self.ipc.state.lock().catalog_control.stop();
+        {
+            let state = self.ipc.state.lock();
+            state.catalog_control.stop();
+            state.theme3d_import_control.cancel();
+        }
         self.media_preparation.cancel();
         self.startup_image_job.take();
         self.display_switch.take();

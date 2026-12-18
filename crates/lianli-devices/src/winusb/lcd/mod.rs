@@ -21,12 +21,14 @@ mod base;
 mod core;
 mod h2_lcd;
 mod hs2_oled;
+mod overlay;
 mod playback;
 mod ring;
 mod slv3;
 mod trait_;
 
 pub use self::core::{lost_lcd_handle, LcdLink, PendingCmd, SharedTransport};
+pub use self::overlay::OverlayPusher;
 pub use self::playback::{LcdRediscoveryRequired, LcdTransferInterrupted};
 use self::trait_::BoxedWinUsbLcd;
 
@@ -143,6 +145,19 @@ impl WinUsbLcdDevice {
     ) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
         self.0.stream_h264(path, looping, stop, fps)
+    }
+
+    pub fn stream_curve_theme(
+        &mut self,
+        path: &std::path::Path,
+        looping: bool,
+        stop: &std::sync::atomic::AtomicBool,
+        fps: f32,
+        hide_ranges: &[[u32; 2]],
+    ) -> Result<()> {
+        self.shared_transport().ensure_storage_ready()?;
+        self.0
+            .stream_curve_theme(path, looping, stop, fps, hide_ranges)
     }
 
     pub fn observe_h264_transfer(
