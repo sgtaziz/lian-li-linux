@@ -86,9 +86,12 @@ impl ScreenJobs {
         }
     }
 
-    fn begin_exchange(&self) -> Result<Exchange<'_>> {
+    fn begin_exchange(&self, cancellable: bool) -> Result<Exchange<'_>> {
         let mut state = self.state.lock();
         ensure!(!state.stopping, shutting_down());
+        if cancellable && state.sequence.as_ref().is_some_and(|s| s.cancel_requested) {
+            return Err(NotSent::Cancelled.into());
+        }
         debug_assert!(!state.exchanging);
         state.exchanging = true;
         Ok(Exchange(self))
@@ -422,10 +425,11 @@ fn retry_busy(
         if send()? == 0 {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        let retry_at = Instant::now() + BUSY_RETRY;
+        if retry_at > deadline {
             return Err(NotSent::StayedBusy(motor).into());
         }
-        jobs.wait_until(Instant::now() + BUSY_RETRY, first_axis)?;
+        jobs.wait_until(retry_at, first_axis)?;
     }
 }
 
@@ -459,8 +463,7 @@ fn drive(session: &mut Session, jobs: &ScreenJobs, moves: &[Move], pause: Durati
             ctrl.set_motor_checked(mv, || {
                 // RGB or pump I/O may have held the LED lock across suspend.
                 session.check(jobs)?;
-                check_cancel(jobs, first_axis)?;
-                jobs.begin_exchange()
+                jobs.begin_exchange(first_axis)
             })
         })?;
         first_axis = false;
@@ -844,7 +847,7 @@ mod tests {
     fn shutdown_drains_only_an_active_exchange_and_closes_admission() {
         let jobs = Arc::new(ScreenJobs::default());
         let _claim = Claim::take(&jobs).unwrap();
-        let exchange = jobs.begin_exchange().unwrap();
+        let exchange = jobs.begin_exchange(false).unwrap();
         thread::scope(|scope| {
             let shutdown = scope.spawn(|| jobs.shutdown());
             let mut state = jobs.state.lock();
@@ -854,11 +857,22 @@ mod tests {
             }
             drop(state);
             assert!(!shutdown.is_finished());
-            assert!(jobs.begin_exchange().is_err());
+            assert!(jobs.begin_exchange(false).is_err());
             drop(exchange);
             shutdown.join().unwrap();
         });
-        assert!(jobs.begin_exchange().is_err());
+        assert!(jobs.begin_exchange(false).is_err());
+    }
+
+    #[test]
+    fn an_accepted_cancel_blocks_the_next_first_axis_exchange() {
+        let jobs = Arc::new(ScreenJobs::default());
+        let claim = Claim::take(&jobs).unwrap();
+        let id = claim.start_sequence("test", "screen".into(), 1);
+        assert!(jobs.cancel("screen", &id));
+        let error = jobs.begin_exchange(true).err().unwrap();
+        assert!(matches!(error.downcast_ref(), Some(NotSent::Cancelled)));
+        drop(jobs.begin_exchange(false).unwrap());
     }
 
     #[test]

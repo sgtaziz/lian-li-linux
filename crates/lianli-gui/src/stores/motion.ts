@@ -38,6 +38,7 @@ export const useMotionStore = defineStore("motion", () => {
     invalidLibrary.value = true;
   }
 
+  const discardDraft = ref<() => boolean | Promise<boolean>>();
   const armed = ref(false);
   const previewing = ref(false);
   const planning = ref(false);
@@ -214,6 +215,6 @@ export const useMotionStore = defineStore("motion", () => {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
 
-  return { presets, bound, invalidLibrary, replaceLibrary, armed, previewing, planning, pending, error,
+  return { presets, bound, invalidLibrary, replaceLibrary, discardDraft, armed, previewing, planning, pending, error,
     device, instance, status, idle, pose, ready, origin, refresh, execute, disarm };
 });

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
 import { ArrowDown, ArrowUp, Copy, Keyboard, MapPinPlus, Play, Plus, Save, Square, Trash2, Waypoints } from "lucide-vue-next";
@@ -95,11 +95,25 @@ watch(() => view.value.index, index => {
   const delta = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
   if (delta < 0 || delta + row.offsetHeight > container.clientHeight) container.scrollTop += delta;
 }, { flush: "post" });
-onMounted(() => { motor.planning = true; });
+onMounted(() => {
+  motor.planning = true;
+  motor.discardDraft = discard;
+});
 onUnmounted(() => {
   stopPreview();
   motor.planning = false;
+  motor.discardDraft = undefined;
 });
+
+function axisLabel(axis: "angle" | "height" | "hold_ms") {
+  return t(axis === "angle" ? "motion.tilt" : axis === "height" ? "motion.lift" : "motion.hold");
+}
+
+// Naive UI renders the focusable slider handle without an accessible name.
+function nameSlider(slider: unknown, name: string) {
+  const el = (slider as ComponentPublicInstance | null)?.$el;
+  if (el instanceof HTMLElement) el.querySelector('[role="slider"]')?.setAttribute("aria-label", name);
+}
 
 function confirm(title: string, content: string, action: string) {
   return new Promise<boolean>(resolve => {
@@ -272,8 +286,8 @@ async function physical(action: "arm" | "calibrate" | "run", single = false) {
 
         <div class="axes">
           <template v-for="axis in (['angle', 'height', 'hold_ms'] as const)" :key="axis">
-            <label :for="'point-' + axis">{{ t(axis === "angle" ? "motion.tilt" : axis === "height" ? "motion.lift" : "motion.hold") }}</label>
-            <n-slider :value="point[axis]" :max="axis === 'angle' ? 45 : axis === 'height' ? 100 : 30000"
+            <label :for="'point-' + axis">{{ axisLabel(axis) }}</label>
+            <n-slider :ref="slider => nameSlider(slider, axisLabel(axis))" :value="point[axis]" :max="axis === 'angle' ? 45 : axis === 'height' ? 100 : 30000"
               :step="axis === 'hold_ms' ? 100 : 1" :disabled="motor.previewing" :tooltip="false"
               @update:value="point[axis] = $event" />
             <n-input-number size="small" :value="axis === 'hold_ms' ? point.hold_ms / 1000 : rounded(point[axis])"
