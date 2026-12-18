@@ -26,16 +26,9 @@ const SENSOR_RETRY: Duration = Duration::from_secs(2);
 const NVIDIA_LIST_MAX_WAIT: Duration = Duration::from_secs(64);
 const CANVAS_WIDTH: u32 = 1080;
 const CANVAS_HEIGHT: u32 = 2288;
-/// L-Connect advances each digit by its sprite length minus this many pixels,
-/// as measured on its own overlays, so neighbouring digit sprites overlap.
 const DIGIT_OVERLAP: i32 = 6;
 const DIGIT_GLYPHS: [&str; 11] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "dot"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FormattedValue {
-    pub text: String,
-    pub unit_key: &'static str,
-}
+const DEFAULT_BAR_MAX: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitSet {
@@ -43,7 +36,7 @@ pub enum DigitSet {
     Four,
 }
 
-fn unit_key(unit: Theme3dUnit) -> &'static str {
+pub(crate) fn unit_key(unit: Theme3dUnit) -> &'static str {
     match unit {
         Theme3dUnit::Percent => "PERCENT",
         Theme3dUnit::Celsius => "C",
@@ -52,59 +45,68 @@ fn unit_key(unit: Theme3dUnit) -> &'static str {
         Theme3dUnit::Volt => "V",
         Theme3dUnit::Ghz => "GHZ",
         Theme3dUnit::Gb => "GB",
-        Theme3dUnit::Speed => "MB-S",
+        Theme3dUnit::Speed => "KB-S",
     }
 }
 
-pub(crate) fn unit_sprite_keys(unit: Theme3dUnit) -> Vec<&'static str> {
-    match unit {
-        Theme3dUnit::Speed => vec!["KB-S", "MB-S"],
-        _ => vec![unit_key(unit)],
-    }
-}
-
-/// lianli reads clocks in MHz and voltages in mV. Speed stays in MB/s even
-/// when the text switches to KB/s, so a bar maximum keeps one meaning.
+// Sensors report clocks in MHz, voltages in mV and rates in decimal MB/s; themes show GHz, V and KiB/s.
 fn display_value(unit: Theme3dUnit, value: f32) -> f32 {
     match unit {
         Theme3dUnit::Ghz | Theme3dUnit::Volt => value / 1000.0,
+        Theme3dUnit::Speed => value * 1_000_000.0 / 1024.0,
         _ => value,
     }
 }
 
-fn bar_fraction(unit: Theme3dUnit, bar_max: Option<f32>, value: f32) -> f32 {
-    let range = match unit {
-        Theme3dUnit::Percent | Theme3dUnit::Celsius => 100.0,
-        _ => bar_max
-            .filter(|max| max.is_finite() && *max > 0.0)
-            .unwrap_or(100.0),
-    };
-    display_value(unit, value) / range
-}
-
-pub fn format_value(unit: Theme3dUnit, value: f32) -> Option<FormattedValue> {
+pub fn format_value(unit: Theme3dUnit, value: f32) -> Option<String> {
     if !value.is_finite() {
         return None;
     }
-    let value = display_value(unit, if value > 0.0 { value } else { 0.0 });
-    let (text, unit_key) = match unit {
-        Theme3dUnit::Percent | Theme3dUnit::Celsius | Theme3dUnit::Rpm | Theme3dUnit::Watt => {
-            (format!("{:.0}", value.round()), unit_key(unit))
-        }
-        Theme3dUnit::Volt | Theme3dUnit::Ghz => (format!("{value:.2}"), unit_key(unit)),
-        Theme3dUnit::Gb => (format!("{value:.1}"), unit_key(unit)),
-        Theme3dUnit::Speed if value < 1.0 => (format!("{:.0}", (value * 1000.0).round()), "KB-S"),
-        Theme3dUnit::Speed => (format!("{value:.1}"), "MB-S"),
-    };
-    Some(FormattedValue { text, unit_key })
+    let value = display_value(unit, value.max(0.0));
+    Some(match unit {
+        Theme3dUnit::Volt => format!("{:.1}", (value * 10.0).round() / 10.0),
+        _ => format!("{:.0}", value.round()),
+    })
 }
 
 pub fn digit_set_for(text: &str) -> DigitSet {
-    if text.chars().filter(char::is_ascii_digit).count() >= 4 {
-        DigitSet::Four
-    } else {
+    if text.len() < 4 {
         DigitSet::Three
+    } else {
+        DigitSet::Four
     }
+}
+
+fn default_bar_max(metric: &str) -> f32 {
+    match metric {
+        "CPUTEMP" | "HDDTEMP" => Some(110.0),
+        "RAM_GB" => total_memory_gib(),
+        "CPUCLOCK_G" => cpu_max_clock_ghz(),
+        _ => None,
+    }
+    .filter(|max| max.is_finite() && *max > 0.0)
+    .unwrap_or(DEFAULT_BAR_MAX)
+}
+
+fn total_memory_gib() -> Option<f32> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let kib: f32 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib / (1024.0 * 1024.0))
+}
+
+fn cpu_max_clock_ghz() -> Option<f32> {
+    let khz = std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        .ok()?
+        .trim()
+        .parse::<f32>()
+        .ok()?;
+    Some(khz / 1_000_000.0)
+}
+
+fn bar_fraction(shown: &str, max: f32) -> f32 {
+    let value: f32 = shown.parse().unwrap_or(0.0);
+    (value / max).clamp(0.0, 1.0)
 }
 
 fn load_sprite(path: &Path) -> Result<RgbaImage, MediaError> {
@@ -168,17 +170,29 @@ impl DigitSprites {
 
     fn draw(&self, canvas: &mut RgbaImage, text: &str, centre: [i32; 2]) {
         let set = digit_set_for(text);
-        let glyphs: Vec<&RgbaImage> = text.chars().filter_map(|ch| self.glyph(set, ch)).collect();
+        let Some(nine) = self.glyph(set, '9') else {
+            return;
+        };
         let advance = |glyph: &RgbaImage| glyph.height() as i32 - DIGIT_OVERLAP;
-        let run: i32 = glyphs.iter().map(|glyph| advance(glyph)).sum();
+        let run: i32 = text
+            .chars()
+            .filter_map(|ch| self.glyph(set, ch))
+            .map(advance)
+            .sum();
+        // Digits share the top edge of the upright "9" and the point sits on its baseline.
+        let left = centre[0] - nine.width() as i32 / 2;
+        let right = left + nine.width() as i32;
         let mut y = centre[1] - run / 2;
-        for glyph in glyphs {
-            fast_overlay(
-                canvas,
-                glyph,
-                i64::from(centre[0]) - i64::from(glyph.width() / 2),
-                i64::from(y),
-            );
+        for ch in text.chars() {
+            let Some(glyph) = self.glyph(set, ch) else {
+                continue;
+            };
+            let x = if ch == '.' {
+                left
+            } else {
+                right - glyph.width() as i32
+            };
+            fast_overlay(canvas, glyph, i64::from(x), i64::from(y));
             y += advance(glyph);
         }
     }
@@ -186,12 +200,15 @@ impl DigitSprites {
 
 fn fill_bar(canvas: &mut RgbaImage, bar: &Theme3dBar, fraction: f32) {
     let [x, y, w, h] = bar.rect;
-    let filled = (fraction.clamp(0.0, 1.0) * h as f32).round() as i32;
+    let fraction = fraction.clamp(0.0, 1.0);
+    let fraction = if bar.invert { 1.0 - fraction } else { fraction };
+    let filled = (fraction * h as f32) as i32;
+    let start = if bar.from_end { y + h - filled } else { y };
     let lerp =
         |from: u8, to: u8, t: f32| (from as f32 + (to as f32 - from as f32) * t).round() as u8;
     for row in 0..filled {
-        let t = if h > 1 {
-            row as f32 / (h - 1) as f32
+        let t = if bar.gradient && filled > 1 {
+            row as f32 / (filled - 1) as f32
         } else {
             0.0
         };
@@ -202,7 +219,7 @@ fn fill_bar(canvas: &mut RgbaImage, bar: &Theme3dBar, fraction: f32) {
             255,
         ]);
         for col in x..x + w {
-            if let Some(pixel) = canvas.get_pixel_mut_checked(col as u32, (y + row) as u32) {
+            if let Some(pixel) = canvas.get_pixel_mut_checked(col as u32, (start + row) as u32) {
                 *pixel = colour;
             }
         }
@@ -251,10 +268,7 @@ fn is_rate(source: &SensorSourceConfig) -> bool {
     )
 }
 
-/// A rate sensor resolves even while its device is missing, and its divider
-/// comes from the list. One the list lacks, such as on an interface added
-/// since, waits for a listing that has it, because divider 1 would show bytes
-/// per second as megabytes per second.
+// A rate sensor waits until listed, since its divider comes from the list.
 fn resolve_listed(source: &SensorSourceConfig, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
     if is_rate(source) {
         let target = source.to_sensor_source();
@@ -265,8 +279,6 @@ fn resolve_listed(source: &SensorSourceConfig, sensors: &[SensorInfo]) -> Option
     resolve_sensor_source(source, sensors)
 }
 
-/// A sensor missing when the theme is prepared, such as the network before its
-/// default route exists, is looked up again every SENSOR_RETRY until found.
 struct SlotSensor {
     lookup: Option<SensorLookup>,
     resolved: Option<ResolvedSensor>,
@@ -299,10 +311,7 @@ impl SlotSensor {
     }
 }
 
-/// The sensors that Automatic picks and sensor dividers come from. A lookup
-/// whose result depends on the list refreshes it first. Only Automatic lists
-/// NVIDIA GPUs, because that runs nvidia-smi and a picked NVIDIA sensor needs
-/// no divider.
+// Only Automatic lists NVIDIA GPUs, because that runs nvidia-smi.
 struct SensorList {
     sensors: Vec<SensorInfo>,
     devices: Option<Vec<Vec<OsString>>>,
@@ -353,9 +362,7 @@ impl SensorList {
         lookup.resolve(&self.sensors)
     }
 
-    /// The list from preparation lacks drivers, network interfaces and disks
-    /// added since. Listing again only when those change keeps a sensor this
-    /// machine lacks from reading every hwmon input on each retry.
+    // Relisting only on device changes keeps a missing sensor from rereading every hwmon input.
     fn refresh_with(
         &mut self,
         devices: Vec<Vec<OsString>>,
@@ -367,10 +374,7 @@ impl SensorList {
         }
     }
 
-    /// Lists NVIDIA GPUs when the driver shows one and the list has none, as
-    /// after a late driver load. When a listing finds none, as when nvidia-smi
-    /// cannot reach the driver, the wait before the next one doubles. Returns
-    /// whether a listing is running.
+    /// Returns whether a listing is still running.
     fn refresh_nvidia(
         &mut self,
         now: Instant,
@@ -380,8 +384,7 @@ impl SensorList {
         if let Some(running) = &self.nvidia.running {
             match running.try_recv() {
                 Ok(listed) => {
-                    // Automatic GPU usage takes the first GPU listed, and
-                    // preparation lists NVIDIA before AMD.
+                    // Automatic picks the first GPU listed, and preparation lists NVIDIA before AMD.
                     let at = self
                         .sensors
                         .iter()
@@ -434,8 +437,7 @@ fn nvidia_driver_lists_gpus() -> bool {
 
 fn list_nvidia_gpus(stop: Arc<AtomicBool>) -> Option<Receiver<Vec<SensorInfo>>> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    // Detached to keep USB teardown independent. The sensor helper kills and
-    // reaps the process group on overlay stop or its one-second deadline.
+    // Detached; the helper kills its process group on stop or after one second.
     let spawned = std::thread::Builder::new()
         .name("lcd-3d-nvidia".into())
         .spawn(move || {
@@ -452,9 +454,6 @@ fn list_nvidia_gpus(stop: Arc<AtomicBool>) -> Option<Receiver<Vec<SensorInfo>>> 
     }
 }
 
-/// Names the hwmon devices, network interfaces and disks that relist lists
-/// sensors for. A late amdgpu adds a hwmon device too, which covers its GPU
-/// usage sensor.
 fn sensor_devices() -> Vec<Vec<OsString>> {
     ["/sys/class/hwmon", "/sys/class/net", "/sys/block"]
         .into_iter()
@@ -471,9 +470,7 @@ fn sensor_devices() -> Vec<Vec<OsString>> {
         .collect()
 }
 
-/// Lists hwmon, AMD GPU, network and disk sensors again and keeps the rest
-/// from preparation. NVIDIA GPUs are listed apart because that runs
-/// nvidia-smi, and AMD GPU names come from lspci but only label sensors.
+// NVIDIA GPUs are relisted separately, and AMD GPU names only label sensors.
 fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
     relist_with(previous, || {
         let gpu_names = HashMap::new();
@@ -510,9 +507,9 @@ struct Slot {
     metric: String,
     unit: Theme3dUnit,
     layout: Theme3dSlotLayout,
-    bar_max: Option<f32>,
+    bar_max: f32,
     label: RgbaImage,
-    units: Vec<(&'static str, RgbaImage)>,
+    unit_sprite: RgbaImage,
 }
 
 impl Slot {
@@ -532,38 +529,39 @@ impl Slot {
             MediaError::InvalidConfig(format!("3D theme metric '{metric}' is not supported"))
         })?;
         let label = load_sprite(&sprites.join("label").join(format!("{metric}.png")))?;
-        let units = unit_sprite_keys(unit)
-            .into_iter()
-            .map(|key| {
-                let sprite = load_sprite(&sprites.join("unit").join(format!("{key}.png")))?;
-                Ok((key, sprite))
-            })
-            .collect::<Result<Vec<_>, MediaError>>()?;
+        let unit_sprite =
+            load_sprite(&sprites.join("unit").join(format!("{}.png", unit_key(unit))))?;
+        let bar_max = match unit {
+            Theme3dUnit::Percent | Theme3dUnit::Celsius => None,
+            _ => config.and_then(|config| config.bar_max),
+        }
+        .filter(|max| max.is_finite() && *max > 0.0)
+        .unwrap_or_else(|| {
+            if layout.bar.is_some() {
+                default_bar_max(&metric)
+            } else {
+                DEFAULT_BAR_MAX
+            }
+        });
         Ok(Self {
             metric,
             unit,
             layout: layout.clone(),
-            bar_max: config.and_then(|config| config.bar_max),
+            bar_max,
             label,
-            units,
+            unit_sprite,
         })
     }
 
     fn draw(&self, canvas: &mut RgbaImage, value: Option<f32>, digits: &DigitSprites) {
-        let value = value.filter(|value| value.is_finite());
-        if let (Some(bar), Some(value)) = (&self.layout.bar, value) {
-            fill_bar(canvas, bar, bar_fraction(self.unit, self.bar_max, value));
+        let shown = value.and_then(|value| format_value(self.unit, value));
+        if let (Some(bar), Some(shown)) = (&self.layout.bar, &shown) {
+            fill_bar(canvas, bar, bar_fraction(shown, self.bar_max));
         }
         draw_centred(canvas, &self.label, self.layout.label_center);
-        let formatted = value.and_then(|value| format_value(self.unit, value));
-        let key = formatted
-            .as_ref()
-            .map_or(unit_key(self.unit), |formatted| formatted.unit_key);
-        if let Some((_, sprite)) = self.units.iter().find(|(name, _)| *name == key) {
-            draw_centred(canvas, sprite, self.layout.unit_center);
-        }
-        if let Some(formatted) = formatted {
-            digits.draw(canvas, &formatted.text, self.layout.value_center);
+        draw_centred(canvas, &self.unit_sprite, self.layout.unit_center);
+        if let Some(shown) = shown {
+            digits.draw(canvas, &shown, self.layout.value_center);
         }
     }
 }
@@ -608,13 +606,11 @@ impl std::fmt::Debug for Theme3dAsset {
 fn retime_hide_range([start, end]: [u32; 2], source_fps: f32, fps: f32) -> Option<[u32; 2]> {
     use ffmpeg_next::{Rational, Rescale};
 
-    // Match the decimal -r passed to FFmpeg. Direct f32 widening changes
-    // which frame wins a half-frame tie at fractional source rates.
+    // Parse the decimal -r passed to FFmpeg; widening the f32 breaks half-frame ties differently.
     crate::video::ensure_ffmpeg_initialized();
     let source = Rational::from(source_fps.to_string().parse::<f64>().ok()?).invert();
     let output = Rational(1, fps as i32);
-    // The FFmpeg fps filter rounds each input timestamp to the nearest output
-    // frame. Map the boundary after the inclusive end before subtracting one.
+    // The fps filter rounds to the nearest output frame, so map the exclusive end.
     let first = u32::try_from(start.rescale(source, output)).ok()?;
     let after = (i64::from(end) + 1).rescale(source, output);
     let last = u32::try_from(after.checked_sub(1)?).ok()?;
@@ -701,12 +697,14 @@ impl Theme3dAsset {
         screen: &lianli_shared::screen::ScreenInfo,
         control: &crate::PreparationControl,
     ) -> Result<(), MediaError> {
-        let target = crate::video::h264::frame_rate(max_fps.min(self.fps), screen) as f32;
+        if max_fps.min(screen.max_fps as f32) >= self.fps {
+            return Ok(());
+        }
+        let target = crate::video::h264::frame_rate(max_fps, screen) as f32;
         if target >= self.fps {
             return Ok(());
         }
-        // Lowering only the panel rate would slow the clip. Use the raw stream
-        // from this manifest even when managed storage holds an older MP4.
+        // Lowering only the panel rate would slow the clip, so re-encode the raw stream.
         let (path, temp, fps, encoder) = crate::video::h264::encode_file(
             &self.video,
             target,
@@ -802,21 +800,41 @@ impl Theme3dAsset {
     }
 
     pub fn render_overlay(&self, values: &[Option<f32>]) -> Result<Vec<u8>, MediaError> {
-        let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+        let mut png = Vec::new();
+        self.render_overlay_into(values, &mut OverlayCanvas::default(), &mut png)?;
+        Ok(png)
+    }
+
+    pub fn render_overlay_into(
+        &self,
+        values: &[Option<f32>],
+        canvas: &mut OverlayCanvas,
+        png: &mut Vec<u8>,
+    ) -> Result<(), MediaError> {
+        let canvas = &mut canvas.0;
+        canvas.fill(0);
         if let Some(digits) = &self.digits {
             for (index, slot) in self.slots.iter().enumerate() {
-                slot.draw(&mut canvas, values.get(index).copied().flatten(), digits);
+                slot.draw(canvas, values.get(index).copied().flatten(), digits);
             }
         }
-        let mut png = Vec::new();
-        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        png.clear();
+        PngEncoder::new_with_quality(&mut *png, CompressionType::Fast, FilterType::Adaptive)
             .write_image(
                 canvas.as_raw(),
                 CANVAS_WIDTH,
                 CANVAS_HEIGHT,
                 ExtendedColorType::Rgba8,
             )?;
-        Ok(png)
+        Ok(())
+    }
+}
+
+pub struct OverlayCanvas(RgbaImage);
+
+impl Default for OverlayCanvas {
+    fn default() -> Self {
+        Self(RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT))
     }
 }
 
@@ -861,7 +879,7 @@ mod tests {
     }
 
     fn captures_dir() -> PathBuf {
-        data_dir("HS2_CAPTURES_DIR")
+        data_dir("HS2_REFERENCE_CAPTURES_DIR")
     }
 
     fn render(asset: &Theme3dAsset, values: &[Option<f32>]) -> image::RgbaImage {
@@ -900,37 +918,130 @@ mod tests {
     }
 
     #[test]
-    fn format_value_table() {
-        let f = |u, v| format_value(u, v).map(|x| (x.text, x.unit_key));
-        assert_eq!(
-            f(Theme3dUnit::Percent, 57.6),
-            Some(("58".into(), "PERCENT"))
-        );
-        assert_eq!(f(Theme3dUnit::Speed, 0.4567), Some(("457".into(), "KB-S")));
-        assert_eq!(f(Theme3dUnit::Speed, 12.34), Some(("12.3".into(), "MB-S")));
-        assert_eq!(f(Theme3dUnit::Ghz, 4850.0), Some(("4.85".into(), "GHZ")));
-        assert_eq!(f(Theme3dUnit::Volt, 1240.0), Some(("1.24".into(), "V")));
-        assert_eq!(f(Theme3dUnit::Volt, -5.0), Some(("0.00".into(), "V")));
-        assert_eq!(f(Theme3dUnit::Celsius, -3.0), Some(("0".into(), "C")));
-        assert_eq!(format_value(Theme3dUnit::Rpm, f32::NAN), None);
-        assert_eq!(digit_set_for("100"), DigitSet::Three);
-        assert_eq!(digit_set_for("1200"), DigitSet::Four);
-        assert_eq!(digit_set_for("12.3"), DigitSet::Three);
+    fn values_are_formatted_like_the_theme_firmware_expects() {
+        let f = |unit, value| format_value(unit, value);
+        let cases = [
+            (Theme3dUnit::Percent, 57.6, "58"),
+            (Theme3dUnit::Celsius, 64.5, "65"),
+            (Theme3dUnit::Celsius, -3.0, "0"),
+            (Theme3dUnit::Rpm, 1234.4, "1234"),
+            (Theme3dUnit::Watt, 87.2, "87"),
+            (Theme3dUnit::Ghz, 4850.0, "5"),
+            (Theme3dUnit::Ghz, 4400.0, "4"),
+            (Theme3dUnit::Gb, 12.6, "13"),
+            (Theme3dUnit::Volt, 1240.0, "1.2"),
+            (Theme3dUnit::Volt, 1250.0, "1.3"),
+            (Theme3dUnit::Volt, -5.0, "0.0"),
+            (Theme3dUnit::Speed, 0.001024, "1"),
+            (Theme3dUnit::Speed, 0.4567, "446"),
+            (Theme3dUnit::Speed, 12.34, "12051"),
+        ];
+        for (unit, value, text) in cases {
+            assert_eq!(f(unit, value).as_deref(), Some(text), "{unit:?} {value}");
+        }
+        assert_eq!(f(Theme3dUnit::Rpm, f32::NAN), None);
+        assert_eq!(unit_key(Theme3dUnit::Speed), "KB-S");
     }
 
     #[test]
-    fn bar_fraction_uses_display_units() {
-        assert_eq!(bar_fraction(Theme3dUnit::Ghz, Some(5.0), 2500.0), 0.5);
-        assert_eq!(bar_fraction(Theme3dUnit::Volt, Some(2.0), 1000.0), 0.5);
-        // 0.5 MB/s is shown as 500 KB-S, but the bar still counts in MB/s.
-        assert_eq!(bar_fraction(Theme3dUnit::Speed, Some(1.0), 0.5), 0.5);
-        assert_eq!(bar_fraction(Theme3dUnit::Percent, Some(5.0), 50.0), 0.5);
-        assert_eq!(bar_fraction(Theme3dUnit::Rpm, None, 50.0), 0.5);
+    fn digit_sprites_are_chosen_by_text_length_including_the_point() {
+        for (text, set) in [
+            ("0", DigitSet::Three),
+            ("100", DigitSet::Three),
+            ("1.2", DigitSet::Three),
+            ("12.3", DigitSet::Four),
+            ("1200", DigitSet::Four),
+            ("12051", DigitSet::Four),
+        ] {
+            assert_eq!(digit_set_for(text), set, "{text}");
+        }
     }
 
     #[test]
-    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library and HS2_CAPTURES_DIR to the L-Connect captures"]
-    fn overlay_matches_lconnect_goldens() {
+    fn bar_fraction_reads_the_shown_value_against_its_maximum() {
+        assert_eq!(bar_fraction("55", 110.0), 0.5);
+        assert_eq!(bar_fraction("5", 5.0), 1.0);
+        assert_eq!(bar_fraction("12051", 100.0), 1.0);
+        assert_eq!(bar_fraction("1.2", 2.4), 0.5);
+        assert_eq!(default_bar_max("CPUTEMP"), 110.0);
+        assert_eq!(default_bar_max("GPUTEMP"), 100.0);
+        assert_eq!(default_bar_max("CPUFAN"), 100.0);
+        assert!(default_bar_max("RAM_GB") > 0.0);
+    }
+
+    fn bar(from_end: bool, invert: bool, gradient: bool) -> Theme3dBar {
+        Theme3dBar {
+            rect: [0, 0, 1, 10],
+            from: [0, 0, 0],
+            to: [90, 90, 90],
+            gradient,
+            from_end,
+            invert,
+        }
+    }
+
+    fn filled_rows(canvas: &RgbaImage) -> Vec<u32> {
+        (0..10)
+            .filter(|&row| canvas.get_pixel(0, row)[3] == 255)
+            .collect()
+    }
+
+    #[test]
+    fn bars_fill_from_their_start_with_a_gradient_over_the_filled_part() {
+        let mut canvas = RgbaImage::new(1, 10);
+        fill_bar(&mut canvas, &bar(false, false, true), 0.39);
+        assert_eq!(filled_rows(&canvas), [0, 1, 2]);
+        assert_eq!(canvas.get_pixel(0, 0)[0], 0);
+        assert_eq!(canvas.get_pixel(0, 2)[0], 90);
+
+        let mut canvas = RgbaImage::new(1, 10);
+        fill_bar(&mut canvas, &bar(true, false, false), 0.3);
+        assert_eq!(filled_rows(&canvas), [7, 8, 9]);
+        assert_eq!(canvas.get_pixel(0, 9)[0], 0);
+
+        let mut canvas = RgbaImage::new(1, 10);
+        fill_bar(&mut canvas, &bar(false, true, true), 0.75);
+        assert_eq!(filled_rows(&canvas), [0, 1]);
+    }
+
+    #[test]
+    fn the_decimal_point_sits_on_the_baseline_of_the_nine() {
+        let glyph = |width, height| RgbaImage::from_pixel(width, height, Rgba([255; 4]));
+        let mut three: Vec<RgbaImage> = (0..10).map(|_| glyph(20, 16)).collect();
+        three[1] = glyph(10, 16);
+        three.push(glyph(6, 8));
+        let digits = DigitSprites {
+            four: three.clone(),
+            three,
+        };
+        let columns = |text: &str| -> Vec<u32> {
+            let mut canvas = RgbaImage::new(100, 100);
+            digits.draw(&mut canvas, text, [50, 50]);
+            (0..100)
+                .filter(|&x| canvas.get_pixel(x, 50)[3] == 255)
+                .collect()
+        };
+        assert_eq!(columns("9"), (40..60).collect::<Vec<_>>());
+        assert_eq!(columns("1"), (50..60).collect::<Vec<_>>());
+        assert_eq!(columns("."), (40..46).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_fractional_native_rate_under_the_cap_plays_without_transcoding() {
+        let mut asset = asset_with_lookups(Vec::new(), Instant::now());
+        asset.fps = 25.6;
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        asset
+            .limit_fps(30.0, &curve, &crate::PreparationControl::new(false))
+            .unwrap();
+        assert!(asset.encoder_status().is_none());
+        assert_eq!(asset.fps(), 25.6);
+        assert_eq!(asset.video_path(), Path::new(""));
+    }
+
+    #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library and HS2_REFERENCE_CAPTURES_DIR to reference overlay captures"]
+    fn overlay_matches_reference_captures() {
         let (themes, captures) = (themes_dir(), captures_dir());
         for (file, theme, value) in GOLDENS {
             let golden_path = captures.join(file);
@@ -1283,9 +1394,9 @@ mod tests {
                 metric: layout.metric.clone(),
                 unit: Theme3dUnit::Celsius,
                 layout: layout.clone(),
-                bar_max: None,
+                bar_max: DEFAULT_BAR_MAX,
                 label: RgbaImage::new(1, 1),
-                units: Vec::new(),
+                unit_sprite: RgbaImage::new(1, 1),
             })
             .collect();
         let slot_sensors = lookups

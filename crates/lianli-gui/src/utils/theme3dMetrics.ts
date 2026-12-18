@@ -8,8 +8,7 @@ interface Theme3dMetric {
   category: SensorCategory | null;
 }
 
-// Mirrors METRICS in lianli-shared/src/theme3d.rs. The daemon fills a slot that
-// has no sensor with the source it picks for the category, if this machine has one.
+// Mirrors METRICS in lianli-shared/src/theme3d.rs.
 export const THEME3D_METRICS: Record<string, Theme3dMetric> = {
   CPULOAD: { unit: "Percent", category: "cpu_usage" },
   GPULOAD: { unit: "Percent", category: "gpu_usage" },
@@ -61,7 +60,7 @@ export function metricLabelKey(metric: string): MessageKey | null {
 const BAR_MAX_SUFFIX: Partial<Record<Theme3dUnit, string>> = {
   Ghz: "GHz",
   Volt: "V",
-  Speed: "MB/s",
+  Speed: "KB/s",
   Rpm: "RPM",
   Watt: "W",
   Gb: "GB",

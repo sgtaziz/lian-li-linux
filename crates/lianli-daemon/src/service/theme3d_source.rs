@@ -1,5 +1,6 @@
 use super::runtime::{FrameSource, LcdBackend};
 use lianli_devices::winusb::lcd::OverlayPusher;
+use lianli_media::theme3d::OverlayCanvas;
 use lianli_media::Theme3dAsset;
 use lianli_shared::screen::ScreenInfo;
 use parking_lot::Mutex;
@@ -50,10 +51,10 @@ fn stop_overlay(stop: &OverlayStop, overlay: Option<&JoinHandle<()>>) {
     }
 }
 
-/// The FrameRate sent with each overlay must match the rate the stream set.
-fn overlay_fps(theme_fps: f32) -> u8 {
+// The panel takes a whole frame rate, and each overlay must repeat the one the stream set.
+fn device_fps(theme_fps: f32) -> u8 {
     let max_fps = ScreenInfo::HYDROSHIFT2_OLED_CURVE.max_fps as f32;
-    theme_fps.round().clamp(1.0, max_fps) as u8
+    theme_fps.clamp(1.0, max_fps) as u8
 }
 
 /// Streams a 3D theme's prepared video and overlays its sensor values once a second.
@@ -80,11 +81,12 @@ impl Theme3dSource {
         thread::Builder::new()
             .name("lcd-3d-overlay".into())
             .spawn(move || {
+                let mut canvas = OverlayCanvas::default();
                 run_overlay_loop(
                     OVERLAY_INTERVAL,
                     &stop.requested,
                     || asset.read_values_cancellable(&stop.requested),
-                    |values| Ok(asset.render_overlay(values)?),
+                    |values, png| Ok(asset.render_overlay_into(values, &mut canvas, png)?),
                     |png| stop.push_unless_requested(|| pusher.push_png(png)),
                 )
             })
@@ -111,17 +113,18 @@ impl FrameSource for Theme3dSource {
         let transport = sender
             .shared_transport()
             .ok_or_else(|| anyhow::anyhow!("LCD transport unavailable"))?;
+        let fps = device_fps(self.asset.fps());
         let owner = sender.stream_theme(
             self.asset.video_path().to_path_buf(),
             true,
-            self.asset.fps(),
+            fps.into(),
             self.asset.hide_ranges(),
         )?;
         self.started = true;
         if !self.asset.has_overlay() {
             return Ok(());
         }
-        let pusher = OverlayPusher::new(transport, owner, overlay_fps(self.asset.fps()));
+        let pusher = OverlayPusher::new(transport, owner, fps);
         match self.spawn_overlay(pusher) {
             Ok(overlay) => self.overlay = Some(overlay),
             Err(error) => {
@@ -155,22 +158,26 @@ impl Drop for Theme3dSource {
     }
 }
 
-/// Resend the latest PNG at the vendor cadence, rendering only on change.
+/// Resends the latest PNG every interval and renders only when values change.
 pub(super) fn run_overlay_loop(
     interval: Duration,
     stop: &AtomicBool,
     mut read: impl FnMut() -> Vec<Option<f32>>,
-    mut render: impl FnMut(&[Option<f32>]) -> anyhow::Result<Vec<u8>>,
+    mut render: impl FnMut(&[Option<f32>], &mut Vec<u8>) -> anyhow::Result<()>,
     mut push: impl FnMut(&[u8]) -> anyhow::Result<()>,
 ) {
     let mut rendered: Option<(Vec<Option<f32>>, Vec<u8>)> = None;
+    let mut scratch = Vec::new();
     let (mut render_failing, mut push_failing) = (false, false);
     while !stop.load(Ordering::Acquire) {
         let values = read();
         if rendered.as_ref().is_none_or(|(last, _)| *last != values) {
-            match render(&values) {
-                Ok(png) => {
-                    rendered = Some((values, png));
+            match render(&values, &mut scratch) {
+                Ok(()) => {
+                    let previous = rendered.replace((values, std::mem::take(&mut scratch)));
+                    if let Some((_, png)) = previous {
+                        scratch = png;
+                    }
                     render_failing = false;
                 }
                 Err(error) => log_overlay_failure(&mut render_failing, "render", &error),
@@ -201,6 +208,12 @@ fn log_overlay_failure(failing: &mut bool, stage: &str, error: &anyhow::Error) {
 mod tests {
     use super::*;
 
+    fn write(out: &mut Vec<u8>, bytes: &[u8]) -> anyhow::Result<()> {
+        out.clear();
+        out.extend_from_slice(bytes);
+        Ok(())
+    }
+
     #[test]
     fn unchanged_values_render_once_but_push_every_tick() {
         let stop = AtomicBool::new(false);
@@ -216,9 +229,9 @@ mod tests {
                 }
                 vec![Some(58.0)]
             },
-            |_| {
+            |_, png| {
                 renders += 1;
-                Ok(vec![1])
+                write(png, &[1])
             },
             |_| {
                 pushes += 1;
@@ -247,9 +260,9 @@ mod tests {
                 }
                 vec![Some(value)]
             },
-            |values| {
+            |values, png| {
                 rendered.push(values.to_vec());
-                Ok(vec![values[0].unwrap() as u8])
+                write(png, &[values[0].unwrap() as u8])
             },
             |png| {
                 pushed.push(png.to_vec());
@@ -274,7 +287,7 @@ mod tests {
                 }
                 vec![Some(58.0)]
             },
-            |_| Ok(vec![1]),
+            |_, png| write(png, &[1]),
             |_| {
                 pushes += 1;
                 anyhow::bail!("overlay PNG exceeds the LCD payload limit")
@@ -299,12 +312,13 @@ mod tests {
                 }
                 vec![Some(58.0)]
             },
-            |_| {
+            |_, png| {
                 renders += 1;
                 if renders == 1 {
+                    png.push(9);
                     anyhow::bail!("sprite decode failed")
                 }
-                Ok(vec![renders])
+                write(png, &[renders])
             },
             |png| {
                 pushed.push(png.to_vec());
@@ -323,9 +337,9 @@ mod tests {
             Duration::from_millis(5),
             &stop,
             || vec![Some(58.0)],
-            |_| {
+            |_, png| {
                 stop.store(true, Ordering::Relaxed);
-                Ok(vec![1])
+                write(png, &[1])
             },
             |_| {
                 pushes += 1;
@@ -346,7 +360,7 @@ mod tests {
                     Duration::from_secs(10),
                     &stop.requested,
                     || vec![Some(58.0)],
-                    |_| Ok(vec![1]),
+                    |_, png| write(png, &[1]),
                     |_| {
                         let _ = pushed.send(());
                         Ok(())
@@ -371,9 +385,10 @@ mod tests {
 
     #[test]
     fn overlay_frame_rate_is_the_clamped_stream_rate() {
-        assert_eq!(overlay_fps(25.0), 25);
-        assert_eq!(overlay_fps(29.97), 30);
-        assert_eq!(overlay_fps(0.2), 1);
-        assert_eq!(overlay_fps(144.0), 60);
+        assert_eq!(device_fps(25.0), 25);
+        assert_eq!(device_fps(29.97), 29);
+        assert_eq!(device_fps(25.6), 25);
+        assert_eq!(device_fps(0.2), 1);
+        assert_eq!(device_fps(144.0), 60);
     }
 }

@@ -1,5 +1,4 @@
-//! Read the subset of .NET binary records used by Curve templates and caches.
-//! Class names describe data only. Never load a library or construct a .NET type.
+//! Parses .NET binary records as plain data, never loading or constructing types.
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Value};
@@ -297,6 +296,10 @@ impl<'a> Reader<'a> {
                     let name = name.rsplit('<').next().unwrap_or_default();
                     let name = name.strip_suffix(">k__BackingField").unwrap_or(name);
                     ensure!(!name.starts_with('$'), "Reserved NRBF field");
+                    // Derived members come first, so a base field hidden by `new` must not replace them.
+                    if map.contains_key(name) {
+                        continue;
+                    }
                     map.insert(budget.string(name)?, self.expand(value, depth + 1, budget)?);
                 }
                 simplify(class, map)
@@ -306,8 +309,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-// Bound the expanded graph separately: small records can reference the same
-// collection or string many times.
+// Small records can reference one collection or string many times, so bound the expansion.
 struct Budget {
     nodes: usize,
     text: usize,
@@ -359,8 +361,7 @@ fn simplify(class: &str, mut fields: Map<String, Value>) -> Result<Value> {
         return Ok(Value::Object(dict));
     }
     if class == "System.Drawing.Color" {
-        // Named colors store a zero placeholder in value. Defer rejection
-        // until a rendered element actually needs the color.
+        // Named colors store a zero placeholder; reject only where a bar uses one.
         const ARGB_VALID: u64 = 2;
         if fields
             .get("state")
