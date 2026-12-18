@@ -2859,7 +2859,6 @@ dependencies = [
  "gio",
  "ksni",
  "lianli-control",
- "lianli-media",
  "lianli-shared",
  "libc",
  "serde",

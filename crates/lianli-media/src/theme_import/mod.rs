@@ -47,8 +47,7 @@ fn files(folder: &Path, extension: &str) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Some templates point to unrelated generic videos. Never follow a path
-/// embedded in the template, even if the named file exists.
+// Templates can name unrelated generic videos, so never follow their embedded path.
 fn matching_video<'a>(id: &str, videos: &'a [PathBuf]) -> Option<&'a Path> {
     let prefix = format!("{}_", id.to_ascii_lowercase());
     videos
@@ -146,8 +145,6 @@ fn prepare_video(dir: &Path, fps: f32, control: &PreparationControl) -> Result<(
         Ok(())
     };
     run(&[
-        "-display_rotation",
-        "90",
         "-r",
         &fps.to_string(),
         "-f",
@@ -166,7 +163,7 @@ fn prepare_video(dir: &Path, fps: f32, control: &PreparationControl) -> Result<(
         "-frames:v",
         "1",
         "-vf",
-        "scale=572:270",
+        "transpose=cclock,scale=572:270",
         "preview.jpg",
     ])?;
     ensure!(
@@ -200,7 +197,7 @@ fn add_theme(
     Ok(())
 }
 
-pub fn import(source: &Path, library: &Path) -> Result<ImportReport> {
+pub fn import(source: &Path, library: &Path, control: &PreparationControl) -> Result<ImportReport> {
     let templates = files(&source.join("template"), "template")
         .context("Choose the hydroshift-ii-oled-curve folder")?;
     ensure!(
@@ -216,7 +213,6 @@ pub fn import(source: &Path, library: &Path) -> Result<ImportReport> {
     );
     let mut report = ImportReport::default();
     let mut remaining = 2 * 1024 * 1024 * 1024;
-    let control = PreparationControl::new(false);
     let count = lianli_shared::theme3d::list_themes(library).len();
     for template in templates {
         let control = control.next_asset();
@@ -289,13 +285,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn invalid_input_leaves_existing_themes_and_no_partial_imports() {
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path();
-        let library = source.join("out");
-        assert!(import(source, &library).is_err());
-        assert!(!library.exists());
+    fn run(source: &Path, library: &Path) -> Result<ImportReport> {
+        import(source, library, &PreparationControl::new(false))
+    }
+
+    fn broken_source(source: &Path, library: &Path) {
         fs::create_dir(source.join("template")).unwrap();
         fs::create_dir(source.join("video")).unwrap();
         for id in ["3Da", "3Db"] {
@@ -304,18 +298,40 @@ mod tests {
         }
         fs::create_dir_all(library.join("3Da")).unwrap();
         fs::write(library.join("3Da/original"), b"keep").unwrap();
-        let result = import(source, &library).unwrap();
+    }
+
+    #[test]
+    fn invalid_input_leaves_existing_themes_and_no_partial_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path();
+        let library = source.join("out");
+        assert!(run(source, &library).is_err());
+        assert!(!library.exists());
+        broken_source(source, &library);
+        let result = run(source, &library).unwrap();
         assert_eq!((result.imported, result.skipped, result.failed), (0, 1, 1));
         assert_eq!(fs::read(library.join("3Da/original")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(&library).unwrap().count(), 1);
     }
 
     #[test]
-    #[ignore = "requires HS2_LCONNECT_DIR and FFmpeg"]
+    fn cancelled_import_stops_without_touching_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = tmp.path().join("out");
+        broken_source(tmp.path(), &library);
+        let control = PreparationControl::new(false);
+        control.cancel();
+        assert!(import(tmp.path(), &library, &control).is_err());
+        assert_eq!(fs::read(library.join("3Da/original")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&library).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires HS2_THEME_SOURCE_DIR and FFmpeg"]
     fn imports_curve_library_without_overwriting_existing_files() {
         let root = tempfile::tempdir().unwrap();
-        let source = PathBuf::from(std::env::var_os("HS2_LCONNECT_DIR").unwrap());
-        let result = import(&source, root.path()).unwrap();
+        let source = PathBuf::from(std::env::var_os("HS2_THEME_SOURCE_DIR").unwrap());
+        let result = run(&source, root.path()).unwrap();
         assert!(result.imported > 0 && result.failed == 0, "{result:?}");
         let themes = lianli_shared::theme3d::list_themes(root.path());
         assert_eq!(themes.len(), result.imported);
@@ -325,7 +341,7 @@ mod tests {
             assert!(dir.join(manifest.video_mp4).is_file());
             assert!(dir.join(manifest.preview).is_file());
         }
-        let again = import(&source, root.path()).unwrap();
+        let again = run(&source, root.path()).unwrap();
         assert_eq!((again.imported, again.failed), (0, 0));
         assert_eq!(again.skipped, result.imported + result.skipped);
     }

@@ -217,6 +217,10 @@ pub enum IpcRequest {
     ListPwmHeaders,
     GetLcdTemplates,
     List3dThemes,
+    StartTheme3dImport {
+        source: std::path::PathBuf,
+    },
+    GetTheme3dImportStatus,
     SetLcdTemplates {
         #[serde(deserialize_with = "crate::serde_limits::templates")]
         templates: Vec<LcdTemplate>,
@@ -351,6 +355,7 @@ impl IpcRequest {
             | Self::ListPwmHeaders
             | Self::GetLcdTemplates
             | Self::List3dThemes
+            | Self::GetTheme3dImportStatus
             | Self::RenderTemplatePreview { .. }
             | Self::RenderSensorPreview { .. }
             | Self::RenderRgbPreview { .. }
@@ -407,6 +412,7 @@ impl IpcRequest {
             | Self::SetLcdTemplates { .. }
             | Self::InstallTemplate { .. }
             | Self::StartCatalogInstall { .. }
+            | Self::StartTheme3dImport { .. }
             | Self::SetLcdBrightness { .. }
             | Self::PingDevice { .. }
             | Self::RebootWirelessLcd { .. }

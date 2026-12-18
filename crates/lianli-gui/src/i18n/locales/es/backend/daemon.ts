@@ -79,6 +79,13 @@ const messages: typeof en = {
     duplicateCopyIds: "Los ID de las plantillas copiadas deben ser únicos",
     changedSinceCopy: "La plantilla '{id}' cambió. Vuelve a cargarla y revísala antes de guardar las rutas copiadas.",
   },
+  theme3d: {
+    importOwnerOnly: "Solo la cuenta que ejecuta este daemon puede importar temas 3D. Impórtalos con el servicio de usuario y luego cambia de servicio.",
+    importPathInvalid: "Elige una ruta absoluta para la carpeta de temas",
+    importStopping: "El daemon se está deteniendo. La importación de temas 3D no está disponible",
+    importRunning: "Ya hay una importación de temas 3D en curso. Espera a que termine.",
+    importFailed: "No se pudieron importar los temas 3D. {error}",
+  },
   catalog: {
     inspectionRunning: "Ya se está revisando el almacenamiento multimedia. Reintenta en breve",
     inventoryIncomplete: "Inventario de almacenamiento multimedia incompleto: {error}",

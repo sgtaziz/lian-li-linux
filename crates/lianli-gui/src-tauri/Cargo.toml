@@ -20,7 +20,6 @@ sha2 = { workspace = true }
 
 [dependencies]
 lianli-control = { path = "../../lianli-control" }
-lianli-media = { path = "../../lianli-media" }
 lianli-shared = { path = "../../lianli-shared" }
 tauri = { workspace = true, features = ["image-png"] }
 tauri-plugin-dialog = { workspace = true }

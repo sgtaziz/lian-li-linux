@@ -9,14 +9,6 @@ const messages: typeof en = {
     unreported:
       "Los cambios están deshabilitados: este daemon no puede informar su compatibilidad. Actualiza ambas aplicaciones y reinicia correctamente el daemon seleccionado.",
   },
-  themeImport: {
-    failed: "No se pudieron importar los temas 3D. {error}",
-    serviceBusy: "Espera a que termine la operación del servicio antes de importar temas.",
-    userLibraryRequired: "La importación requiere la biblioteca de temas del usuario actual.",
-    mainWindowRequired: "Abre la biblioteca de temas en la ventana principal.",
-    alreadyImporting: "Ya hay una importación de temas en curso.",
-    daemonChanged: "El daemon cambió. Actualiza la biblioteca y vuelve a intentarlo.",
-  },
   ipc: {
     connectFailed: "no se puede conectar con el daemon en {path}: {error}",
     responseFailed:

@@ -368,6 +368,16 @@ export interface Theme3dLibrary {
   themes: Theme3dSummary[];
 }
 
+export interface Theme3dImportStatus {
+  operation_id: string;
+  finished: boolean;
+  imported: number;
+  skipped: number;
+  failed: number;
+  error: string | null;
+  error_ui?: UiMessage;
+}
+
 export type MediaFit = "stretch" | "contain" | "cover";
 
 export interface MediaFraming {

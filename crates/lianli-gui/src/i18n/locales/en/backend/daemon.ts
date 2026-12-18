@@ -69,6 +69,13 @@ export default {
     duplicateCopyIds: "Copied template IDs must be unique",
     changedSinceCopy: "Template '{id}' changed. Reload and review it before saving copied paths.",
   },
+  theme3d: {
+    importOwnerOnly: "Only the account running this daemon can import 3D themes. Import them with the user service, then switch services.",
+    importPathInvalid: "Choose an absolute theme folder path",
+    importStopping: "The daemon is stopping. 3D theme import is unavailable",
+    importRunning: "A 3D theme import is already running. Wait for it to finish.",
+    importFailed: "Could not import 3D themes. {error}",
+  },
   catalog: {
     inspectionRunning: "Media storage inspection is already running. Retry shortly",
     inventoryIncomplete: "Media storage inventory incomplete: {error}",

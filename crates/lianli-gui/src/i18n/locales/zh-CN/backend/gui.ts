@@ -7,14 +7,6 @@ const messages: typeof en = {
     noChecks: "已禁用更改：此守护进程缺少兼容性检查。请同时更新两个应用程序，并正常重启所选守护进程。",
     unreported: "已禁用更改：此守护进程无法报告兼容性。请同时更新两个应用程序，并正常重启所选守护进程。",
   },
-  themeImport: {
-    failed: "无法导入 3D 主题。{error}",
-    serviceBusy: "请等待服务操作完成后再导入主题。",
-    userLibraryRequired: "导入主题需要使用当前用户的主题库。",
-    mainWindowRequired: "请在主窗口中打开主题库。",
-    alreadyImporting: "正在导入主题。",
-    daemonChanged: "守护进程已更改。请刷新主题库后重试。",
-  },
   ipc: {
     connectFailed: "无法连接到位于 {path} 的守护进程：{error}",
     responseFailed: "守护进程响应失败。由于请求可能已被执行，因此未重试：{error}",

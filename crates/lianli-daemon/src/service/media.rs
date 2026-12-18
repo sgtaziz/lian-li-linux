@@ -38,8 +38,7 @@ fn previous_issue(status: &MediaPreparationStatus) -> Option<UiText> {
     })
 }
 
-// The requested 3D preparation failed, even though its ordinary video can run.
-// Keep Retry available without losing the working playback or saved settings.
+// Keeps Retry available while the ordinary video plays in place of a failed 3D theme.
 fn theme_fallback_notice(config: &LcdConfig, asset: &MediaAsset) -> Option<UiText> {
     if !theme_video_only(config, asset) {
         return None;
@@ -998,7 +997,7 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=blue:size=96x48:rate=25",
+                "color=blue:size=48x96:rate=25",
                 "-vf",
                 "drawbox=x=0:y=0:w=48:h=48:color=red:t=fill",
                 "-frames:v",

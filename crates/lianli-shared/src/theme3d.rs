@@ -42,6 +42,16 @@ pub struct Theme3dBar {
     pub rect: [i32; 4],
     pub from: [u8; 3],
     pub to: [u8; 3],
+    #[serde(default = "default_gradient")]
+    pub gradient: bool,
+    #[serde(default)]
+    pub from_end: bool,
+    #[serde(default)]
+    pub invert: bool,
+}
+
+fn default_gradient() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -94,6 +104,21 @@ pub struct Theme3dLibrary {
     pub can_import: bool,
     pub folder: PathBuf,
     pub themes: Vec<Theme3dSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Theme3dImportStatus {
+    pub operation_id: String,
+    pub finished: bool,
+    #[serde(default)]
+    pub imported: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub failed: usize,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ui: Option<crate::ui_message::UiMessage>,
 }
 
 const METRICS: &[(&str, Theme3dUnit, Option<SensorCategory>)] = &[
@@ -283,17 +308,7 @@ pub fn library_folder(config_path: &Path) -> PathBuf {
         .join(THEME3D_DIR_NAME)
 }
 
-pub fn user_library() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .filter(|p| p.is_absolute())
-        .map(|base| base.join("lianli").join(THEME3D_DIR_NAME))
-}
-
-/// A managed video can move independently. Only the active daemon's library
-/// supplies the companion raw stream and overlay sprites.
+/// The raw stream and sprites always come from the active daemon's library, wherever the video lives.
 pub fn resolve_manifest(library: &Path, settings: &Theme3dSettings) -> Result<PathBuf> {
     ensure!(is_bare_file_name(&settings.theme), "Invalid 3D theme id");
     let dir = library.join(&settings.theme);

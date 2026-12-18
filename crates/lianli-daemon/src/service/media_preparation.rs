@@ -273,8 +273,7 @@ fn prepare(
     }
 }
 
-// Managed storage transfers the ordinary MP4. Keep the saved settings intact
-// so a later library import can restore the overlay.
+// Keeps the saved theme settings so a later library import restores the overlay.
 fn theme_video_fallback(
     config: &LcdConfig,
     library: &std::path::Path,
@@ -297,9 +296,8 @@ fn theme_video_fallback(
     }
     let mut video = config.clone();
     video.theme3d = None;
-    // The importer tags MP4s for landscape previews. Undo FFmpeg's automatic
-    // rotation and ignore hidden video settings left by a previous selection.
-    video.orientation = 90.0;
+    // Theme MP4s are in the panel's native orientation; hidden settings from an earlier selection must not apply.
+    video.orientation = 0.0;
     video.framing = Default::default();
     video.fps = None;
     Some(video)
@@ -362,7 +360,7 @@ mod tests {
         assert_eq!(fallback.path, config.path);
         assert!(fallback.theme3d_settings().is_none());
         assert_eq!(config.theme3d_settings().unwrap().theme, "sample");
-        assert_eq!(fallback.orientation, 90.0);
+        assert_eq!(fallback.orientation, 0.0);
         assert!(fallback.framing.is_default());
         assert_eq!(fallback.fps, None);
         assert_eq!(config.orientation, 180.0);
