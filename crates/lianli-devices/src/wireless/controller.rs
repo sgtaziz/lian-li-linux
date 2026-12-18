@@ -17,6 +17,7 @@ use super::{
 use anyhow::{bail, Context, Result};
 use lianli_transport::usb::USB_TIMEOUT;
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -700,12 +701,27 @@ impl WirelessController {
             return Vec::new();
         }
         let online_masters = self.online_master_macs();
-        self.device_health
-            .lock()
+        let health = self.device_health.lock();
+        let mut candidates = Vec::new();
+        for (mac, h) in health
             .iter()
             .filter(|(_, h)| wants_auto_rebind(h, &local, &online_masters))
-            .map(|(mac, _)| *mac)
-            .collect()
+        {
+            let target = if h.insists_on_rx(h.raw_rx) {
+                // Only a holder that never returned to this rx is displaced, so two devices cannot keep swapping.
+                match contested_rx_holder(&health, mac, h.raw_rx, &local) {
+                    Some((holder, holder_h)) if !holder_h.has_returned_to_rx(h.raw_rx) => *holder,
+                    Some(_) => *mac,
+                    None => continue,
+                }
+            } else {
+                *mac
+            };
+            if !candidates.contains(&target) {
+                candidates.push(target);
+            }
+        }
+        candidates
     }
 
     /// A device bound here that stopped following this dongle and that a
@@ -1062,6 +1078,22 @@ fn wants_auto_rebind(h: &DeviceHealth, local: &[u8; 6], online_masters: &[[u8; 6
         && (!h.bind_intent
             || h.foreign_since
                 .is_some_and(|t| t.elapsed() >= REBIND_FOREIGN_AFTER))
+}
+
+fn contested_rx_holder<'a>(
+    health: &'a BTreeMap<[u8; 6], DeviceHealth>,
+    returner: &[u8; 6],
+    rx: u8,
+    local: &[u8; 6],
+) -> Option<(&'a [u8; 6], &'a DeviceHealth)> {
+    health.iter().find(|(mac, h)| {
+        *mac != returner
+            && reachable(h)
+            && h.bind_intent
+            && h.raw_master == *local
+            && h.confirmed_invalid_address.is_none()
+            && h.published.rx_type == rx
+    })
 }
 
 fn lost_to_offline_master(h: &DeviceHealth, local: &[u8; 6], online_masters: &[[u8; 6]]) -> bool {

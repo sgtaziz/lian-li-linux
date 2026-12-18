@@ -541,7 +541,12 @@ impl ServiceManager {
                     warn!("Auto-rebind failed for {:02x?}: {error}", mac);
                 }
                 let attempt = self.wireless_rebind.record_attempt(mac, now);
-                if attempt == wireless_rebind::MAX_ATTEMPTS {
+                if attempt == wireless_rebind::UNSTABLE_AFTER {
+                    warn!(
+                        "Wireless device {:02x?} keeps losing its address; slowing automatic rebinds",
+                        mac
+                    );
+                } else if attempt == wireless_rebind::MAX_ATTEMPTS {
                     warn!(
                         "Auto-rebind attempts exhausted for {:02x?}; rebind it manually if it stays unreachable",
                         mac
@@ -560,10 +565,10 @@ impl ServiceManager {
             return;
         }
         let wireless = &self.wireless;
-        self.wireless_rebind
-            .retain(|mac| !wireless.reports_valid_address(mac));
-        let configured = self.configured_wireless_device_ids();
         let now = Instant::now();
+        self.wireless_rebind
+            .observe(|mac| wireless.reports_valid_address(mac), now);
+        let configured = self.configured_wireless_device_ids();
 
         let mut candidates = self.wireless.rebind_candidates().into_iter();
 

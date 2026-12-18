@@ -283,14 +283,18 @@ impl WirelessController {
 
     // Reserve both observed and published slots while recovery is pending.
     fn get_rx_unused(&self) -> Result<u8> {
+        let local = *self.master_mac.lock();
         let health = self.device_health.lock();
-        for rx in 1..RX_SLOT_LIMIT {
-            let in_use = health
-                .values()
-                .any(|h| h.bind_intent && !h.dead && (h.raw_rx == rx || h.published.rx_type == rx));
-            if !in_use {
-                return Ok(rx);
-            }
+        let bound = || health.values().filter(|h| h.bind_intent && !h.dead);
+        let start = bound()
+            .filter(|h| h.raw_master == local)
+            .map(|h| h.raw_rx)
+            .fold(1, u8::max);
+        let free = (start..RX_SLOT_LIMIT)
+            .chain(1..RX_SLOT_LIMIT)
+            .find(|&rx| !bound().any(|h| h.raw_rx == rx || h.published.rx_type == rx));
+        if let Some(rx) = free {
+            return Ok(rx);
         }
         bail!(UiError::new(
             UiMessage::new("devices.wireless.noFreeRxSlot"),
@@ -509,6 +513,41 @@ mod tests {
             2,
             "slot 1 is still live via published.rx_type even though raw_rx disagrees"
         );
+    }
+
+    #[test]
+    fn get_rx_unused_searches_up_from_the_highest_reported_rx_then_wraps() {
+        let c = controller_with([9; 6], false);
+        let place = |mac: [u8; 6], master, raw_rx, published_rx| {
+            seed_device(&c, &mac, master, true);
+            let mut health = c.device_health.lock();
+            let h = health.get_mut(&mac).unwrap();
+            h.raw_rx = raw_rx;
+            h.published.rx_type = published_rx;
+        };
+        place([1; 6], [9; 6], 2, 2);
+        place([2; 6], [9; 6], 4, 4);
+        assert_eq!(c.get_rx_unused().unwrap(), 5);
+
+        place([3; 6], [9; 6], 4, 6);
+        assert_eq!(
+            c.get_rx_unused().unwrap(),
+            5,
+            "a reserved published rx does not move the start"
+        );
+        place([4; 6], [7; 6], 12, 12);
+        assert_eq!(
+            c.get_rx_unused().unwrap(),
+            5,
+            "only devices reporting our master set the start"
+        );
+
+        place([5; 6], [9; 6], 12, 12);
+        assert_eq!(c.get_rx_unused().unwrap(), 13);
+        place([6; 6], [9; 6], 13, 13);
+        assert_eq!(c.get_rx_unused().unwrap(), 1);
+        place([7; 6], [9; 6], 41, 1);
+        assert_eq!(c.get_rx_unused().unwrap(), 3);
     }
 
     #[test]

@@ -326,6 +326,15 @@ pub(super) const ACK_FRESHNESS: Duration = Duration::from_secs(3);
 pub(super) const REBIND_FOREIGN_AFTER: Duration = Duration::from_secs(10);
 /// Devices that swap slots briefly look like duplicates until both commit.
 pub(super) const REBIND_DUPLICATE_AFTER: Duration = Duration::from_secs(5);
+const RX_RETURN_WINDOW: Duration = Duration::from_secs(3600);
+const RX_INSIST_AFTER: u32 = 2;
+
+#[derive(Debug, Clone, Copy)]
+struct RxReturn {
+    rx: u8,
+    count: u32,
+    at: Instant,
+}
 
 /// A master dongle heard on the current channel, reported by GetDev as a
 /// device record with device_type 0xFF. Foreign masters stay online only
@@ -413,6 +422,7 @@ pub(super) struct DeviceHealth {
     pub observed_master: [u8; 6],
     pub confirmed_invalid_address: Option<(u8, u8)>,
     pub duplicate_since: Option<Instant>,
+    rx_return: Option<RxReturn>,
     rx_published_at: Instant,
     master_cand: Option<([u8; 6], u32)>,
     addr_cand: Option<((u8, u8), u32)>,
@@ -478,6 +488,7 @@ impl DeviceHealth {
             observed_master: rec.master_mac,
             confirmed_invalid_address: None,
             duplicate_since: None,
+            rx_return: None,
             rx_published_at: Instant::now(),
             published: rec,
             last_seen: Instant::now(),
@@ -543,6 +554,30 @@ impl DeviceHealth {
             self.published.rx_type = rx;
             self.rx_published_at = Instant::now();
         }
+    }
+
+    fn record_rx_return(&mut self, rx: u8, now: Instant) -> u32 {
+        let count = match self.rx_return {
+            Some(last)
+                if last.rx == rx && now.saturating_duration_since(last.at) <= RX_RETURN_WINDOW =>
+            {
+                last.count + 1
+            }
+            _ => 1,
+        };
+        self.rx_return = Some(RxReturn { rx, count, at: now });
+        count
+    }
+
+    /// The device repeatedly reported this rx while another device held it.
+    pub(super) fn insists_on_rx(&self, rx: u8) -> bool {
+        self.rx_return.is_some_and(|last| {
+            last.rx == rx && last.count >= RX_INSIST_AFTER && last.at.elapsed() <= RX_RETURN_WINDOW
+        })
+    }
+
+    pub(super) fn has_returned_to_rx(&self, rx: u8) -> bool {
+        self.rx_return.is_some_and(|last| last.rx == rx)
     }
 }
 
@@ -780,9 +815,11 @@ fn merge_sightings(
         if h.dead {
             let intent = h.bind_intent;
             let man_unbind = h.man_unbind;
+            let rx_return = h.rx_return;
             *h = DeviceHealth::new(rec.clone());
             h.bind_intent = intent;
             h.man_unbind = man_unbind;
+            h.rx_return = rx_return;
         }
         let intent = h.bind_intent;
         h.last_seen = now;
@@ -843,6 +880,13 @@ fn merge_sightings(
                         holder,
                         h.published.channel,
                         h.published.rx_type
+                    );
+                }
+                if h.duplicate_since.is_none() && h.record_rx_return(rx, now) == RX_INSIST_AFTER {
+                    info!(
+                        "{} keeps returning to rx={rx} held by {:02x?}",
+                        rec.mac_str(),
+                        holder
                     );
                 }
                 h.confirmed_invalid_address = Some((ch, rx));
@@ -1517,6 +1561,56 @@ mod tests {
         assert!(controller.rebind_candidates().is_empty());
         assert_eq!(controller.device_by_mac(&newcomer).unwrap().rx_type, 3);
         assert_eq!(controller.device_by_mac(&holder).unwrap().rx_type, 1);
+    }
+
+    #[test]
+    fn device_returning_to_a_held_rx_moves_the_holder_without_ping_pong() {
+        let local = [9; 6];
+        let holder = [1; 6];
+        let returner = [2; 6];
+        let controller = controller_with_master(local);
+        let at = |mac, rx| {
+            let mut sighting = rec(mac, local);
+            sighting.rx_type = rx;
+            sighting
+        };
+        let rebind = |mac: [u8; 6], sightings: &[DiscoveredDevice]| {
+            merge_into(&controller, sightings, 1);
+            controller.confirm_binding(&mac, true);
+            merge_into(&controller, sightings, DEBOUNCE_SIGHTINGS);
+        };
+        let flag = |sightings: &[DiscoveredDevice]| {
+            merge_into(&controller, sightings, DEBOUNCE_SIGHTINGS * 2);
+            age_duplicate_flags(&controller);
+            controller.rebind_candidates()
+        };
+        let rx_of = |mac| controller.device_by_mac(&mac).unwrap().rx_type;
+        merge_into(
+            &controller,
+            &[at(holder, 1), at(returner, 2)],
+            DEBOUNCE_SIGHTINGS,
+        );
+
+        assert_eq!(flag(&[at(holder, 1), at(returner, 1)]), vec![returner]);
+        rebind(returner, &[at(holder, 1), at(returner, 3)]);
+        assert_eq!(rx_of(returner), 3);
+
+        assert_eq!(flag(&[at(holder, 1), at(returner, 1)]), vec![holder]);
+        assert_eq!(
+            rx_of(returner),
+            3,
+            "the returner stays flagged until the holder moves"
+        );
+        rebind(holder, &[at(holder, 4), at(returner, 1)]);
+        assert!(controller.rebind_candidates().is_empty());
+        assert_eq!((rx_of(holder), rx_of(returner)), (4, 1));
+        assert!(controller.reports_valid_address(&returner));
+
+        for moved_to in [5, 6] {
+            assert_eq!(flag(&[at(holder, 1), at(returner, 1)]), vec![holder]);
+            rebind(holder, &[at(holder, moved_to), at(returner, 1)]);
+            assert_eq!((rx_of(holder), rx_of(returner)), (moved_to, 1));
+        }
     }
 
     #[test]
