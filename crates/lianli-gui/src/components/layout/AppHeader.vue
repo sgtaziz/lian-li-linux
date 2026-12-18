@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 import { Moon, RefreshCw, Save, Sun } from "lucide-vue-next";
 import { useDaemonStore } from "@/stores/daemon";
+import MotionActions from "@/components/motion/MotionActions.vue";
 import { useConfigStore } from "@/stores/config";
 import { useThemeStore } from "@/stores/theme";
 import { useTranslate, type MessageKey } from "@/i18n";
@@ -21,6 +22,7 @@ type MainRouteName = (typeof MAIN_ROUTES)[number]["name"];
 const SUBTITLE_KEYS: Record<MainRouteName, MessageKey> = {
   devices: "shell.pageSubtitle.devices",
   lcd: "shell.pageSubtitle.lcd",
+  motion: "motion.subtitle",
   fans: "shell.pageSubtitle.fans",
   rgb: "shell.pageSubtitle.rgb",
   aio: "shell.pageSubtitle.aio",
@@ -58,12 +60,13 @@ function onToggleTheme() {
 </script>
 
 <template>
-  <header class="header">
+  <header class="header" :class="{ 'with-motion': daemon.motionDevice }">
     <div class="heading">
       <h1 class="title">{{ title }}</h1>
       <p v-if="subtitle" class="subtitle">{{ subtitle }}</p>
     </div>
     <div class="spacer" />
+    <MotionActions v-if="daemon.motionDevice" />
     <n-button
       quaternary
       circle
@@ -109,6 +112,9 @@ function onToggleTheme() {
   gap: var(--space-2);
   padding: 28px 32px 20px 40px;
   flex-shrink: 0;
+}
+.with-motion {
+  flex-wrap: wrap;
 }
 .heading {
   min-width: 0;

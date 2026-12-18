@@ -9,6 +9,7 @@ import { useLcdStore } from "@/stores/lcd";
 import { DONGLE_FAMILIES } from "@/constants";
 import type { DaemonInfo, SensorInfo, TelemetrySnapshot, WirelessDongle } from "@/types";
 import type { UiMessage } from "@/utils/backendText";
+import { screenMotorId } from "@/utils/screenMotion";
 
 function findTemp(sensors: SensorInfo[], kind: "cpu" | "gpu"): number | null {
   const match = sensors.find((s) => {
@@ -34,6 +35,7 @@ export const useDaemonStore = defineStore("daemon", () => {
   const lcd = useLcdStore();
 
   const connected = ref(false);
+  const motionDevice = computed(() => screenMotorId(connected.value, devices.list));
   const socketPath = ref("");
   const streamingActive = ref(false);
   const mediaPreparation = ref<NonNullable<TelemetrySnapshot["media_preparation"]>>({});
@@ -139,6 +141,7 @@ export const useDaemonStore = defineStore("daemon", () => {
   return {
     ready,
     connected,
+    motionDevice,
     writeError,
     writeErrorUi,
     canWrite,

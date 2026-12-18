@@ -33,6 +33,12 @@ where
     deserializer.deserialize_seq(Bounded::<T, LIMIT>(PhantomData))
 }
 
+pub fn screen_steps<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::ipc::ScreenWaypoint>, D::Error> {
+    bounded_vec::<_, _, { crate::ipc::ScreenWaypoint::MAX_STEPS }>(d)
+}
+
 pub fn lcds<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<crate::config::LcdConfig>, D::Error> {
     bounded_vec::<_, _, 256>(d)
 }

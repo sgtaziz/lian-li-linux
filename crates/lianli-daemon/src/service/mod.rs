@@ -294,8 +294,13 @@ impl ServiceManager {
         self.ipc.state.lock().info.service_invocation = invocation;
     }
 
-    pub fn set_ownership_lock(&mut self, identity: lianli_shared::daemon::FileIdentity) {
+    pub fn set_ownership_lock(
+        &mut self,
+        identity: lianli_shared::daemon::FileIdentity,
+        owners: Option<crate::pidlock::OwnerChange>,
+    ) {
         let mut state = self.ipc.state.lock();
+        state.screen_jobs.set_owners(owners);
         state.info.ownership_lock = Some(identity);
         state.info.capabilities.push("ownership_lock".into());
     }
@@ -678,6 +683,8 @@ impl ServiceManager {
         drop(startup);
         if signals.requested() {
             let _shutdown = monitor.enter("shutdown");
+            let jobs = self.ipc.state.lock().screen_jobs.clone();
+            jobs.shutdown();
             self.shutdown();
             return Ok(false);
         }
@@ -1207,6 +1214,8 @@ impl ServiceManager {
         }
 
         let _shutdown = monitor.enter("shutdown");
+        let jobs = self.ipc.state.lock().screen_jobs.clone();
+        jobs.shutdown();
         stream_worker.stop();
         self.shutdown();
         Ok(self.restart_requested && !signals.requested())

@@ -20,7 +20,9 @@ const statusTitle = computed(() => daemon.connected
   : t("shell.sidebar.offlineTitle", { summary: devices.summary }));
 
 const UTILITY_ROUTES = new Set(["settings", "installation"]);
-const primaryRoutes = computed(() => MAIN_ROUTES.filter((r) => !UTILITY_ROUTES.has(r.name)));
+const primaryRoutes = computed(() => MAIN_ROUTES.filter((r) =>
+  !UTILITY_ROUTES.has(r.name) && (r.name !== "motion" || !!daemon.motionDevice),
+));
 const utilityRoutes = computed(() => MAIN_ROUTES.filter((r) => UTILITY_ROUTES.has(r.name)));
 
 onMounted(async () => {
@@ -31,6 +33,7 @@ function iconFor(name: string) {
   const map: Record<string, any> = {
     monitor: icons.Monitor,
     image: icons.Image,
+    motion: icons.Waypoints,
     fan: icons.Fan,
     palette: icons.Palette,
     droplet: icons.Droplet,

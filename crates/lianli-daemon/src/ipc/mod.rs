@@ -26,6 +26,7 @@ pub mod lcd;
 pub mod presets;
 pub mod profiles;
 pub mod rgb;
+pub mod screen_motor;
 pub mod system;
 pub mod templates;
 pub mod wireless;

@@ -5,6 +5,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { AlertTriangle } from "lucide-vue-next";
 import { useConfigStore } from "@/stores/config";
 import { useDaemonStore } from "@/stores/daemon";
+import { useMotionStore } from "@/stores/motion";
 import { useTrayStore } from "@/stores/tray";
 import { useSaveConfig } from "@/composables/useSaveConfig";
 import { useTranslate } from "@/i18n";
@@ -12,6 +13,7 @@ import { useTranslate } from "@/i18n";
 const config = useConfigStore();
 const daemon = useDaemonStore();
 const tray = useTrayStore();
+const motion = useMotionStore();
 const t = useTranslate();
 const { saving, save } = useSaveConfig();
 
@@ -39,8 +41,12 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function closeWindow() {
-  closeConfirmed = true;
   closeAsked.value = false;
+  if (motion.discardDraft && !(await motion.discardDraft())) {
+    quitAfterClose = false;
+    return;
+  }
+  closeConfirmed = true;
   try {
     if (!quitAfterClose) {
       await getCurrentWindow().destroy();
@@ -66,6 +72,12 @@ async function hideToTray() {
 
 async function quitFromTray() {
   if (!config.dirty) {
+    const discarded = motion.discardDraft?.() ?? true;
+    if (discarded !== true) {
+      tray.setHidden(false);
+      await getCurrentWindow().show().catch(() => undefined);
+      if (!(await discarded)) return;
+    }
     await tray.quit();
     return;
   }
@@ -102,9 +114,10 @@ onMounted(async () => {
         void hideToTray();
         return;
       }
-      if (!config.dirty) return;
+      if (!config.dirty && !motion.discardDraft) return;
       event.preventDefault();
-      closeAsked.value = true;
+      if (config.dirty) closeAsked.value = true;
+      else void closeWindow();
     });
   } catch {
     // Outside Tauri there is no window to guard.
