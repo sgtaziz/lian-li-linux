@@ -106,8 +106,7 @@ impl Control {
         })
     }
 
-    /// Hyprland 0.57 and newer capture outputs in their logical orientation;
-    /// earlier releases capture the framebuffer, already rotated for the panel.
+    /// Hyprland 0.57 screencopy returns logical frames instead of panel-rotated ones.
     pub(crate) fn captures_logical_frames(&self) -> bool {
         self.version >= (0, 57)
     }

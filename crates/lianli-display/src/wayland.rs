@@ -557,7 +557,6 @@ fn flip_rows(pixels: &mut [u8], stride: usize, height: usize) {
     }
 }
 
-/// How a captured frame maps onto the panel's native pixels.
 /// wl_output transforms rotate counter-clockwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rotation {
@@ -591,9 +590,7 @@ fn supported_transform(transform: wl_output::Transform) -> wl_output::Transform 
     }
 }
 
-/// For a quarter turn on a non-square panel the buffer size shows whether the frame is
-/// logical or already rotated for the panel, even on Hyprland git builds that report an
-/// older version. Otherwise the Hyprland version decides.
+/// Buffer size beats the reported version, which Hyprland git builds may understate.
 fn frame_rotation(
     transform: wl_output::Transform,
     mode: Mode,
@@ -631,7 +628,6 @@ fn frame_rotation(
     )
 }
 
-/// Copies a `width`x`height` frame into `dst`, tightly packed and turned by `rotation`.
 fn rotate_pixels(
     src: &[u8],
     src_stride: usize,
