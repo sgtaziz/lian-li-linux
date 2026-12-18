@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { Plus, Trash2 } from "lucide-vue-next";
-import type { RgbDeviceCapabilities, RgbEffect, RgbRegionConfig, RgbScope, RGB, RGBA } from "@/types";
+import type { RgbDeviceCapabilities, RgbDirection, RgbEffect, RgbRegionConfig, RgbScope, RGB, RGBA } from "@/types";
 import { useConfigStore } from "@/stores/config";
 import ColorPicker from "@/components/rgb/ColorPicker.vue";
 import LabeledSlider from "@/components/common/LabeledSlider.vue";
@@ -156,6 +156,12 @@ function onMode(mode: string) {
   const direction = current.value?.effect.direction ?? "Clockwise";
   patchEffect({ mode, colors, scope: selected.value, direction: options?.directions.length && !options.directions.includes(direction) ? options.directions[0] : direction });
 }
+function onBrightness(brightness: number) {
+  if (current.value && current.value.effect.brightness !== brightness) patchEffect({ brightness });
+}
+function onDirection(direction: RgbDirection) {
+  if (current.value && current.value.effect.direction !== direction) patchEffect({ direction });
+}
 
 function applyToAll() {
   if (!current.value || !devConfig.value.regions || !canApplyAll.value) return;
@@ -204,9 +210,9 @@ function flipGroup(flip: boolean) {
         </div>
         <div v-if="parameters" class="two-col">
           <LabeledSlider v-if="parameters?.supports_speed" :label="t('rgb.effect.speed')" :model-value="current.effect.speed" :min="0" :max="4" @update:model-value="(v) => patchEffect({ speed: v })" />
-          <div class="field"><label class="muted">{{ t("rgb.effect.brightness") }}</label><n-select size="small" :value="current.effect.brightness" :options="RGB_BRIGHTNESS" @update:value="(v) => patchEffect({ brightness: v })" /></div>
+          <div class="field"><label class="muted">{{ t("rgb.effect.brightness") }}</label><n-select size="small" :value="current.effect.brightness" :options="RGB_BRIGHTNESS" @update:value="onBrightness" /></div>
         </div>
-        <div v-if="directionOptions.length" class="field"><label class="muted">{{ t("rgb.effect.direction") }}</label><n-select size="small" :value="current.effect.direction" :options="directionOptions" @update:value="(v) => patchEffect({ direction: v })" /></div>
+        <div v-if="directionOptions.length" class="field"><label class="muted">{{ t("rgb.effect.direction") }}</label><n-select size="small" :value="current.effect.direction" :options="directionOptions" @update:value="onDirection" /></div>
       </div>
     </template>
   </div>

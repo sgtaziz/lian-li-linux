@@ -79,6 +79,7 @@ const brightnessConfigured = computed(() =>
 );
 
 function onSelectDevice(id: string) {
+  if (props.entry.serial && id === selectedDeviceId.value) return;
   const d = lcdDevices.value.find((x) => x.device_id === id);
   if (!d) return;
   const previousKey = entryKey.value;
@@ -100,6 +101,7 @@ const mediaTypeOptions = computed(() => [
 ]);
 
 function onMediaType(v: MediaType) {
+  if (v === props.entry.type) return;
   const pathKind = v === "sensor" ? "image" : v;
   if ((pathKind === "image" || pathKind === "video" || pathKind === "gif") && props.entry.path && !matchesMediaFile(props.entry.path, pathKind)) {
     props.entry.path = null;
@@ -169,6 +171,7 @@ function sensorSourceValue(): string {
   return props.entry.sensor ? optionForConfig(config.sensors, props.entry.sensor.source) : "";
 }
 function onSensorSource(v: string) {
+  if (v === sensorSourceValue()) return;
   const s = ensureSensor();
   s.source = decodeOption(v) ?? (s.source.type === "command" ? s.source : { type: "command", cmd: "" });
   const text = gaugeTextForSource(config.sensors, s.source);
@@ -439,7 +442,9 @@ const aio512Default = computed(() =>
 );
 
 function onTemplateId(v: string) {
-  props.entry.template_id = v || null;
+  const id = v || null;
+  if (id === (props.entry.template_id ?? null)) return;
+  props.entry.template_id = id;
   config.markDirty();
 }
 
@@ -571,6 +576,7 @@ function onUpdateInterval(v: number | null) {
   config.markDirty();
 }
 function onOrientation(v: number) {
+  if (v === props.entry.orientation) return;
   props.entry.orientation = v;
   config.markDirty();
 }

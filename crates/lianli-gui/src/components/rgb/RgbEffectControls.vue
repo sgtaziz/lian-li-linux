@@ -31,6 +31,14 @@ function setColor(index: number, value: RGB | RGBA) {
   emit("update", { colors });
 }
 
+function setBrightness(brightness: number) {
+  if (brightness !== props.effect.brightness) emit("update", { brightness });
+}
+
+function setDirection(direction: RgbDirection) {
+  if (direction !== props.effect.direction) emit("update", { direction });
+}
+
 function addColor() {
   if (props.effect.colors.length >= props.parameters.max_colors) return;
   emit("update", { colors: [...props.effect.colors, [255, 255, 255]] });
@@ -67,7 +75,7 @@ function removeColor(index: number) {
           :model-value="String(effect.brightness)"
           :options="brightnessSegments"
           :label="t('rgb.effect.brightness')"
-          @update:model-value="(value) => emit('update', { brightness: Number(value) })"
+          @update:model-value="(value) => setBrightness(Number(value))"
         />
       </div>
     </div>
@@ -78,7 +86,7 @@ function removeColor(index: number) {
         :model-value="effect.direction"
         :options="directionOptions.map((option) => ({ value: option.value, label: option.label }))"
         :label="t('rgb.effect.direction')"
-        @update:model-value="(value: RgbDirection) => emit('update', { direction: value })"
+        @update:model-value="setDirection"
       />
     </div>
   </div>

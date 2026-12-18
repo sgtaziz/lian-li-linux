@@ -126,7 +126,7 @@ const currentPwmSource = computed(() => {
 });
 
 function onPwmSource(headerId: string | null) {
-  if (!headerId) return;
+  if (!headerId || headerId === currentPwmSource.value) return;
   const value = `${MB_SYNC_PREFIX}${headerId}`;
   setAllSlots(value);
 }
@@ -212,6 +212,7 @@ function onKind(slot: number, kind: ModeKind) {
 }
 
 function onAllKind(kind: ModeKind) {
+  if (kind === commonKind.value) return;
   const value = kindValue(kind, 0);
   if (value) onAllModes(value);
 }

@@ -195,15 +195,18 @@ function removeColor(index: number) {
 }
 
 function onDirection(value: any) {
+  if (effect.value.direction === value) return;
   patchEffect({ direction: value });
 }
 function onScope(value: any) {
+  if (effect.value.scope === value) return;
   patchEffect({ scope: value });
 }
 function onSpeed(value: number) {
   patchEffect({ speed: value });
 }
 function onBrightness(value: number) {
+  if (effect.value.brightness === value) return;
   patchEffect({ brightness: value });
 }
 function onSwapLr(v: boolean) {

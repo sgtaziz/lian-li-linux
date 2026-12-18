@@ -133,6 +133,7 @@ const hidBackendOptions = computed(() => [
 ]);
 
 function onHidBackend(v: "hidraw" | "rusb") {
+  if (v === config.config.hid_backend) return;
   config.config.hid_backend = v;
   config.markDirty();
 }

@@ -131,10 +131,10 @@ function onAllFansKind(kind: ModeKind) {
   if (kind === "mb") return;
   if (kind === "curve") {
     const name = current.value?.name ?? curves.value[0]?.name;
-    if (name) applyToAllFans(`curve:${name}`);
+    if (name && allFansMode.value !== `curve:${name}`) applyToAllFans(`curve:${name}`);
     return;
   }
-  applyToAllFans(kind === "fixed" ? "constant" : "off");
+  if (kind !== allFansKind.value) applyToAllFans(kind === "fixed" ? "constant" : "off");
 }
 
 const lostCurves = computed(() => (daemon.connected ? devices.failingCurves : []));
@@ -420,7 +420,7 @@ function renameCurve(input: string) {
 }
 
 function onTempSource(value: string) {
-  if (!current.value) return;
+  if (!current.value || value === tempSourceValue.value) return;
   if (value === "command") {
     current.value.temp_source = { type: "command", cmd: current.value.temp_command ?? "" };
   } else {

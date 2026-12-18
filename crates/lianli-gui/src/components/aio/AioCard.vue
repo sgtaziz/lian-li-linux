@@ -155,6 +155,7 @@ function sensorValue(key: "cpu_temp_source" | "cpu_load_source" | "gpu_temp_sour
   return optionForConfig(config.sensors, aio.value[key]);
 }
 function onSensor(key: "cpu_temp_source" | "cpu_load_source" | "gpu_temp_source" | "gpu_load_source", value: string) {
+  if (value === sensorValue(key)) return;
   aio.value[key] = decodeOption(value);
   config.markDirty();
 }
@@ -166,6 +167,7 @@ const rotationSegments = [
   { value: "3", label: "270°" },
 ];
 function onRotation(value: string) {
+  if (Number(value) === aio.value.rotation) return;
   aio.value.rotation = Number(value);
   config.markDirty();
 }
@@ -174,6 +176,12 @@ const themeOptions = computed(() => Array.from({ length: 13 }, (_, i) => ({
   label: t("devices.aio.themeOption", { index: i }),
   value: i,
 })));
+
+function onTheme(index: number) {
+  if (index === aio.value.theme_index) return;
+  aio.value.theme_index = index;
+  config.markDirty();
+}
 
 function setColor(key: "str_color" | "val_color" | "unit_color", v: any) {
   aio.value[key] = v;
@@ -370,7 +378,7 @@ const mac = computed(() =>
           </div>
           <div class="field">
             <label>{{ t("devices.aio.theme") }}</label>
-            <n-select v-model:value="aio.theme_index" size="small" :options="themeOptions" @update:value="() => config.markDirty()" />
+            <n-select :value="aio.theme_index" size="small" :options="themeOptions" @update:value="onTheme" />
           </div>
           <div class="field">
             <label>{{ t("devices.aio.loopInterval") }}</label>

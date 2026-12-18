@@ -32,6 +32,10 @@ function commitLabel() {
 function commitUnit() {
   if (localUnit.value !== props.sensor.unit) patch({ unit: localUnit.value });
 }
+function onFont(v: string) {
+  const fontPath = v || null;
+  if (fontPath !== (props.sensor.font_path ?? null)) patch({ font_path: fontPath });
+}
 
 function patch(p: Partial<SensorDescriptor>) {
   Object.assign(props.sensor, p);
@@ -87,7 +91,7 @@ function removeRange(i: number) {
           :options="fontOptions()"
           size="small"
           filterable
-          @update:value="(v: string) => patch({ font_path: v || null })"
+          @update:value="onFont"
         />
       </div>
     </div>
