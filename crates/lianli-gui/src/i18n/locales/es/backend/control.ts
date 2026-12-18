@@ -15,6 +15,9 @@ const messages: typeof en = {
     alreadyRunning: "Hay otra operación de servicio en curso",
     dispatchFailed:
       "No se reintentó la acción. Vuelve a comprobar el estado del servicio si la solicitud agotó el tiempo de espera: {error}",
+    ownerUnverified: "No se pudo verificar el proceso propietario del hardware",
+    unownedDaemonAnswers:
+      "Un daemon responde por este servicio sin ser propietario del hardware. Espera a que termine de iniciar y vuelve a comprobar los servicios",
   },
   switch: {
     checkingPrerequisites: "Comprobando requisitos para cambiar de servicio…",

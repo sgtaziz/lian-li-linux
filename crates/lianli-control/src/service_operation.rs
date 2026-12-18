@@ -1,6 +1,6 @@
 use crate::reservation::{HardwareReservation, ServiceOperationLock};
 use crate::services::{self, Route};
-use crate::ui_text::text;
+use crate::ui_text::{keyed, text};
 use anyhow::{ensure, Context, Result};
 use lianli_shared::daemon::DaemonInfo;
 use lianli_shared::installation::InstallationContext;
@@ -49,6 +49,9 @@ pub(crate) trait Backend {
     fn inspect(&mut self) -> Result<ServiceReport>;
     fn probe(&mut self, scope: ServiceScope, owner: &OwnershipSnapshot) -> Result<DaemonInfo>;
     fn reserve_idle(&mut self, owner: &OwnershipSnapshot) -> Result<()>;
+    fn daemon_answers(&mut self, _scope: ServiceScope) -> Result<bool> {
+        Ok(true)
+    }
     fn dispatch(&mut self, request: ServiceActionRequest) -> Result<()>;
     fn elapsed(&self) -> Duration;
     fn pause(&mut self);
@@ -71,6 +74,9 @@ impl Backend for Native {
     }
     fn reserve_idle(&mut self, owner: &OwnershipSnapshot) -> Result<()> {
         HardwareReservation::acquire(&self.context, &owner.identity)?.verify()
+    }
+    fn daemon_answers(&mut self, scope: ServiceScope) -> Result<bool> {
+        crate::daemon_probe::answers(&crate::daemon_probe::socket_path(&self.context, scope)?)
     }
     fn dispatch(&mut self, request: ServiceActionRequest) -> Result<()> {
         self.operation.verify()?;
@@ -110,15 +116,25 @@ fn owner(report: &ServiceReport) -> Result<&OwnershipSnapshot> {
 }
 
 fn verify_owner(snapshot: &OwnershipSnapshot, scope: ServiceScope) -> Result<()> {
-    let process = known(
-        snapshot
-            .process
-            .as_ref()
-            .context("Hardware owner process is unverified")?,
-    )?;
+    let process = known(snapshot.process.as_ref().ok_or_else(|| {
+        keyed(
+            "control.serviceAction.ownerUnverified",
+            "Hardware owner process is unverified",
+        )
+    })?)?;
     ensure!(snapshot.owner_pid == Some(process.pid) && process.service == Some(scope),
         "The hardware owner is a manual launch, another user's daemon or another service. It will not be stopped");
     Ok(())
+}
+
+fn stops_unowned_wrapper(
+    target: &UnitState,
+    ownership: &OwnershipSnapshot,
+    action: ServiceAction,
+) -> bool {
+    action == ServiceAction::Stop
+        && target.distrobox_name.is_some()
+        && ownership.owner_pid.is_none()
 }
 
 fn preflight(report: &ServiceReport, request: ServiceActionRequest, user_uid: u32) -> Result<()> {
@@ -145,7 +161,9 @@ fn preflight(report: &ServiceReport, request: ServiceActionRequest, user_uid: u3
                 target.active_state == "active" && target.sub_state == "running",
                 "Wait for the selected service to finish changing state"
             );
-            verify_owner(ownership, request.scope)?;
+            if !stops_unowned_wrapper(target, ownership, request.action) {
+                verify_owner(ownership, request.scope)?;
+            }
         }
     }
     if request.action != ServiceAction::Stop {
@@ -192,6 +210,19 @@ pub(crate) fn run(
     let previous_owner = owner(&before)?;
     let previous = if request.action == ServiceAction::Start {
         backend.reserve_idle(previous_owner)?;
+        None
+    } else if stops_unowned_wrapper(
+        unit(&before, request.scope)?,
+        previous_owner,
+        request.action,
+    ) {
+        ensure!(
+            !backend.daemon_answers(request.scope)?,
+            keyed(
+                "control.serviceAction.unownedDaemonAnswers",
+                "A daemon answers for this service without owning the hardware. Wait for it to finish starting, then recheck services"
+            )
+        );
         None
     } else {
         let info = backend
@@ -369,6 +400,7 @@ mod tests {
         now: Duration,
         new_instance: bool,
         reject: bool,
+        answers: bool,
     }
     impl Backend for Fixture {
         fn inspect(&mut self) -> Result<ServiceReport> {
@@ -404,6 +436,9 @@ mod tests {
             ensure!(owner.owner_pid.is_none());
             Ok(())
         }
+        fn daemon_answers(&mut self, _: ServiceScope) -> Result<bool> {
+            Ok(self.answers)
+        }
         fn dispatch(&mut self, _: ServiceActionRequest) -> Result<()> {
             self.calls += 1;
             ensure!(!self.reject, "Authorization cancelled");
@@ -424,6 +459,7 @@ mod tests {
             now: Duration::ZERO,
             new_instance: true,
             reject: false,
+            answers: false,
         }
     }
     fn request(action: ServiceAction) -> ServiceActionRequest {
@@ -572,6 +608,46 @@ mod tests {
             .to_string()
             .contains("Distrobox service recipe"));
         assert_eq!(backend.calls, 0);
+    }
+
+    #[test]
+    fn a_box_wrapper_that_never_took_the_hardware_can_only_be_stopped_when_no_daemon_answers() {
+        let hung = || {
+            let mut backend = fixture(true, false);
+            backend.before.context = InstallationContext::Distrobox { name: "box".into() };
+            let ServiceProbe::Known { value } = &mut backend.before.user else {
+                unreachable!()
+            };
+            value.distrobox_name = Some("box".into());
+            let Some(ServiceProbe::Known { value }) = &mut backend.before.ownership else {
+                unreachable!()
+            };
+            value.owner_pid = None;
+            value.process = None;
+            backend
+        };
+        let mut backend = hung();
+        assert!(run(&mut backend, request(ServiceAction::Stop), |_| Ok(())).is_ok());
+        assert_eq!(backend.calls, 1);
+        let mut answering = hung();
+        answering.answers = true;
+        assert!(run(&mut answering, request(ServiceAction::Stop), |_| Ok(())).is_err());
+        assert_eq!(answering.calls, 0);
+        let mut restart = hung();
+        let error = run(&mut restart, request(ServiceAction::Restart), |_| Ok(())).unwrap_err();
+        assert_eq!(
+            lianli_shared::ui_message::ui_message_of(&error).map(|message| message.key),
+            Some("control.serviceAction.ownerUnverified".into())
+        );
+        assert_eq!(restart.calls, 0);
+        let mut native = hung();
+        native.before.context = InstallationContext::Native;
+        let ServiceProbe::Known { value } = &mut native.before.user else {
+            unreachable!()
+        };
+        value.distrobox_name = None;
+        assert!(run(&mut native, request(ServiceAction::Stop), |_| Ok(())).is_err());
+        assert_eq!(native.calls, 0);
     }
 
     #[test]

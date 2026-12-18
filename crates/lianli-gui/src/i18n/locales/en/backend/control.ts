@@ -12,6 +12,9 @@ export default {
     interrupted: "Service verification was interrupted. Recheck services before retrying.",
     alreadyRunning: "Another service operation is running",
     dispatchFailed: "The action was not retried. Recheck service state if the request timed out: {error}",
+    ownerUnverified: "Hardware owner process is unverified",
+    unownedDaemonAnswers:
+      "A daemon answers for this service without owning the hardware. Wait for it to finish starting, then recheck services",
   },
   switch: {
     checkingPrerequisites: "Checking service switch prerequisites…",

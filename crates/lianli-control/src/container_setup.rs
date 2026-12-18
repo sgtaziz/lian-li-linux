@@ -377,6 +377,7 @@ pub fn install_user(deployment: &Deployment, previous: Option<&Deployment>) -> R
         &launch.name,
         &launch.host_enter,
         &launch.binaries,
+        account.uid,
     )?];
     if let Some(previous) = previous {
         previous.verify_owner(&account)?;
@@ -393,6 +394,7 @@ pub fn install_user(deployment: &Deployment, previous: Option<&Deployment>) -> R
         &launch.name,
         &launch.host_enter,
         &launch.binaries,
+        account.uid,
     )?;
     let old_session = previous
         .map(|previous| {
@@ -401,6 +403,7 @@ pub fn install_user(deployment: &Deployment, previous: Option<&Deployment>) -> R
                 &launch.name,
                 &launch.host_enter,
                 &launch.binaries,
+                previous.owner_uid,
             )
         })
         .transpose()?
@@ -457,6 +460,29 @@ mod tests {
                 current
             ));
         }
+    }
+
+    #[test]
+    fn repair_rewrites_wrappers_installed_before_the_serialized_warm_up() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = unsafe { libc::geteuid() };
+        let path = root.path().join("lianli-session.service");
+        let current = crate::distrobox_unit::generate_session(
+            "box",
+            Path::new("/usr/bin/distrobox-enter"),
+            Path::new("/usr/bin"),
+            1000,
+        )
+        .unwrap();
+        let installed = current
+            .lines()
+            .filter(|line| !line.starts_with("ExecStartPre=") && *line != "TimeoutStartSec=90s")
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(&path, &installed).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_file_in(&path, &current, &[], owner, root.path()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
     }
 
     #[test]

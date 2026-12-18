@@ -17,7 +17,10 @@ pub fn inspect(
 ) -> Result<DaemonInfo> {
     let process = match &owner.process {
         Some(ServiceProbe::Known { value }) => value,
-        _ => anyhow::bail!("Hardware owner process is unverified"),
+        _ => anyhow::bail!(crate::ui_text::keyed(
+            "control.serviceAction.ownerUnverified",
+            "Hardware owner process is unverified"
+        )),
     };
     let path = socket_path(context, scope)?;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -69,6 +72,23 @@ pub(crate) fn socket_path(context: &InstallationContext, scope: ServiceScope) ->
             );
             runtime.join("lianli-daemon.sock")
         }
+    })
+}
+
+pub(crate) fn answers(path: &std::path::Path) -> Result<bool> {
+    match connect(path, Instant::now() + Duration::from_secs(5)) {
+        Ok(_) => Ok(true),
+        Err(error) if absent(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn absent(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        )
     })
 }
 

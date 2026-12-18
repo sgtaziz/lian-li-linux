@@ -541,7 +541,11 @@ fn main() -> anyhow::Result<()> {
             } else {
                 lianli_control::distrobox_unit::generate
             };
-            print!("{}", generate(&name, &distrobox_enter, &binaries)?);
+            let owner_uid = unsafe { libc::geteuid() };
+            print!(
+                "{}",
+                generate(&name, &distrobox_enter, &binaries, owner_uid)?
+            );
         }
         Command::InspectRuntime {
             hid_backend,

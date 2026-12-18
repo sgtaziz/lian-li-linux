@@ -28,13 +28,7 @@ pub fn stop_in_scope(
     let (mut stream, peer) = match daemon_probe::connect(&path, deadline) {
         Ok(connection) => connection,
         Err(error) => {
-            let absent = error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                )
-            });
-            if absent && finished_wrapper(context, scope, &invocation)? {
+            if daemon_probe::absent(&error) && finished_wrapper(context, scope, &invocation)? {
                 return Ok(());
             }
             return Err(error);
@@ -83,40 +77,83 @@ fn finished_wrapper(
     if crate::distrobox_service::inspect(&route, scope)?.as_deref() != Some(name.as_str()) {
         return Ok(false);
     }
-    let output = route.output(
-        "/usr/bin/systemctl",
-        &[
-            scope.argument(),
-            "--no-pager",
-            "--no-ask-password",
-            "show",
-            "--property=MainPID,ExecMainCode,ExecMainStatus,InvocationID,ActiveState,SubState",
-            scope.unit(),
-        ],
-    )?;
-    Ok(output.status.success() && clean_wrapper_exit(&output.stdout, invocation))
+    let state = || -> Result<Wrapper> {
+        let output = route.output(
+            "/usr/bin/systemctl",
+            &[
+                scope.argument(),
+                "--no-pager",
+                "--no-ask-password",
+                "show",
+                "--property=MainPID,ExecMainCode,ExecMainStatus,InvocationID,ActiveState,SubState",
+                scope.unit(),
+            ],
+        )?;
+        Ok(if output.status.success() {
+            wrapper_state(&output.stdout, invocation)
+        } else {
+            Wrapper::Unknown
+        })
+    };
+    let pid = match state()? {
+        Wrapper::Exited => return Ok(true),
+        Wrapper::Unknown => return Ok(false),
+        Wrapper::Waiting(pid) => pid,
+    };
+    if crate::ownership::inspect(context, &route)?
+        .owner_pid
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let process = ProcessExit::open(pid)?;
+    if state()? != Wrapper::Waiting(pid) {
+        return Ok(false);
+    }
+    // systemd sends the same SIGTERM after ExecStop; sending it now lets the wrapper wait succeed.
+    process.terminate()?;
+    process
+        .wait(Instant::now() + Duration::from_secs(10))
+        .context("The stuck Distrobox wrapper has not exited")?;
+    Ok(true)
 }
 
-fn clean_wrapper_exit(text: &str, invocation: &str) -> bool {
+#[derive(Debug, PartialEq)]
+enum Wrapper {
+    Exited,
+    Waiting(i32),
+    Unknown,
+}
+
+fn wrapper_state(text: &str, invocation: &str) -> Wrapper {
     let mut fields = std::collections::HashMap::new();
     for line in text.lines() {
         let Some((name, value)) = line.split_once('=') else {
-            return false;
+            return Wrapper::Unknown;
         };
         if fields.insert(name, value).is_some() {
-            return false;
+            return Wrapper::Unknown;
         }
     }
-    [
-        ("MainPID", "0"),
-        ("ExecMainCode", "1"),
-        ("ExecMainStatus", "0"),
-        ("InvocationID", invocation),
-        ("ActiveState", "deactivating"),
-        ("SubState", "stop"),
-    ]
-    .iter()
-    .all(|(name, value)| fields.get(name) == Some(value))
+    let field = |name| fields.get(name).copied();
+    if field("InvocationID") != Some(invocation)
+        || field("ActiveState") != Some("deactivating")
+        || field("SubState") != Some("stop")
+    {
+        return Wrapper::Unknown;
+    }
+    match (
+        field("MainPID"),
+        field("ExecMainCode"),
+        field("ExecMainStatus"),
+    ) {
+        (Some("0"), Some("1"), Some("0")) => Wrapper::Exited,
+        (Some(pid), Some("0"), Some("0")) => match pid.parse() {
+            Ok(pid) if pid > 0 => Wrapper::Waiting(pid),
+            _ => Wrapper::Unknown,
+        },
+        _ => Wrapper::Unknown,
+    }
 }
 
 fn validate_destination_in_scope(
@@ -159,6 +196,24 @@ impl ProcessExit {
         Ok(Self(unsafe { OwnedFd::from_raw_fd(descriptor as i32) }))
     }
 
+    fn terminate(&self) -> Result<()> {
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                libc::SIGTERM,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        ensure!(
+            result == 0 || error.raw_os_error() == Some(libc::ESRCH),
+            "Cannot signal the service process: {error}"
+        );
+        Ok(())
+    }
+
     fn wait(&self, deadline: Instant) -> Result<()> {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -198,8 +253,8 @@ mod tests {
     #[test]
     fn only_a_clean_exited_wrapper_in_the_requested_stop_invocation_is_finished() {
         let source = "MainPID=0\nExecMainCode=1\nExecMainStatus=0\nInvocationID=expected\nActiveState=deactivating\nSubState=stop\n";
-        assert!(clean_wrapper_exit(source, "expected"));
-        assert!(!clean_wrapper_exit(source, "another"));
+        assert_eq!(wrapper_state(source, "expected"), Wrapper::Exited);
+        assert_eq!(wrapper_state(source, "another"), Wrapper::Unknown);
         for (before, after) in [
             ("MainPID=0", "MainPID=123"),
             ("ExecMainCode=1", "ExecMainCode=2"),
@@ -208,15 +263,48 @@ mod tests {
             ("ActiveState=deactivating", "ActiveState=active"),
             ("MainPID=0\n", ""),
         ] {
-            assert!(!clean_wrapper_exit(
-                &source.replace(before, after),
-                "expected"
-            ));
+            assert_eq!(
+                wrapper_state(&source.replace(before, after), "expected"),
+                Wrapper::Unknown
+            );
         }
-        assert!(!clean_wrapper_exit(
-            &format!("{source}MainPID=0\n"),
-            "expected"
-        ));
+        assert_eq!(
+            wrapper_state(&format!("{source}MainPID=0\n"), "expected"),
+            Wrapper::Unknown
+        );
+    }
+
+    #[test]
+    fn a_wrapper_still_entering_the_box_during_its_own_stop_is_waiting() {
+        let source = "MainPID=4242\nExecMainCode=0\nExecMainStatus=0\nInvocationID=expected\nActiveState=deactivating\nSubState=stop\n";
+        assert_eq!(wrapper_state(source, "expected"), Wrapper::Waiting(4242));
+        assert_eq!(wrapper_state(source, "another"), Wrapper::Unknown);
+        for (before, after) in [
+            ("MainPID=4242", "MainPID=-1"),
+            ("MainPID=4242", "MainPID=abc"),
+            ("ExecMainStatus=0", "ExecMainStatus=1"),
+            ("SubState=stop", "SubState=running"),
+            ("ActiveState=deactivating", "ActiveState=active"),
+        ] {
+            assert_eq!(
+                wrapper_state(&source.replace(before, after), "expected"),
+                Wrapper::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn terminating_a_monitored_process_waits_for_its_exit() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .spawn()
+            .unwrap();
+        let process = ProcessExit::open(child.id() as i32).unwrap();
+        process.terminate().unwrap();
+        let result = process.wait(Instant::now() + Duration::from_secs(5));
+        child.wait().unwrap();
+        result.unwrap();
+        process.terminate().unwrap();
     }
 
     #[test]

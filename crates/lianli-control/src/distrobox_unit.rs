@@ -3,10 +3,48 @@ use std::path::Path;
 
 pub(super) const WRAPPER_WAIT_SCRIPT: &str = r#"test -z "$1" || exec /usr/bin/timeout 5s /usr/bin/tail --pid="$1" --sleep-interval=0.1 -f /dev/null"#;
 
+const START_TIMEOUT: &str = "TimeoutStartSec=90s";
+
 pub(crate) fn matches_installed(contents: &str, expected: &str) -> bool {
-    contents == expected
-        || contents
-            == expected.replacen("\nDescription=Lian Li Linux ", "\nDescription=Lian Li ", 1)
+    let matches = |unit: &str| {
+        contents == unit
+            || contents
+                == unit.replacen("\nDescription=Lian Li Linux ", "\nDescription=Lian Li ", 1)
+    };
+    matches(expected) || matches(&without_warm_up(expected))
+}
+
+fn without_warm_up(unit: &str) -> String {
+    unit.lines()
+        .filter(|line| !line.starts_with("ExecStartPre=") && *line != START_TIMEOUT)
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+fn lock_path(name: &str, owner_uid: u32) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "_.-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("/run/user/{owner_uid}/lianli-distrobox-{name}.lock")
+}
+
+// distrobox-enter shares one setup FIFO per box, so concurrent cold starts can hang forever.
+fn warm_up(name: &str, prefix: &str, owner_uid: u32) -> Result<String> {
+    ensure!(
+        owner_uid != 0,
+        "Container services require an unprivileged owner"
+    );
+    let lock = quote(&lock_path(name, owner_uid))?;
+    Ok(format!(
+        "ExecStartPre=/usr/bin/flock --close {lock} {prefix} /usr/bin/true\n{START_TIMEOUT}\n"
+    ))
 }
 
 fn wrapper_wait() -> Result<String> {
@@ -71,8 +109,14 @@ fn command_prefix(name: &str, host_enter: &Path, guest_binaries: &Path) -> Resul
     ))
 }
 
-pub fn generate(name: &str, host_enter: &Path, guest_binaries: &Path) -> Result<String> {
+pub fn generate(
+    name: &str,
+    host_enter: &Path,
+    guest_binaries: &Path,
+    owner_uid: u32,
+) -> Result<String> {
     let prefix = command_prefix(name, host_enter, guest_binaries)?;
+    let warm_up = warm_up(name, &prefix, owner_uid)?;
     let wait = wrapper_wait()?;
     let daemon = quote(
         guest_binaries
@@ -86,11 +130,17 @@ pub fn generate(name: &str, host_enter: &Path, guest_binaries: &Path) -> Result<
             .to_str()
             .context("Guest binary path must be UTF-8")?,
     )?;
-    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (Distrobox)\nAfter=graphical-session.target\n\n[Service]\nExecStart={prefix} {daemon} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service --invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy=default.target\n"))
+    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (Distrobox)\nAfter=graphical-session.target\n\n[Service]\n{warm_up}ExecStart={prefix} {daemon} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service --invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy=default.target\n"))
 }
 
-pub fn generate_session(name: &str, host_enter: &Path, guest_binaries: &Path) -> Result<String> {
+pub fn generate_session(
+    name: &str,
+    host_enter: &Path,
+    guest_binaries: &Path,
+    owner_uid: u32,
+) -> Result<String> {
     let prefix = command_prefix(name, host_enter, guest_binaries)?;
+    let warm_up = warm_up(name, &prefix, owner_uid)?;
     let wait = wrapper_wait()?;
     let session = quote(
         guest_binaries
@@ -98,7 +148,7 @@ pub fn generate_session(name: &str, host_enter: &Path, guest_binaries: &Path) ->
             .to_str()
             .context("Guest binary path must be UTF-8")?,
     )?;
-    Ok(format!("[Unit]\nDescription=Lian Li Linux desktop capture (Distrobox)\n\n[Service]\nExecStart={prefix} {session} --login-start --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {session} --stop-service ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=always\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=30s\n\n[Install]\nWantedBy=default.target\n"))
+    Ok(format!("[Unit]\nDescription=Lian Li Linux desktop capture (Distrobox)\n\n[Service]\n{warm_up}ExecStart={prefix} {session} --login-start --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {session} --stop-service ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=always\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=30s\n\n[Install]\nWantedBy=default.target\n"))
 }
 
 pub fn generate_managed(
@@ -114,6 +164,7 @@ pub fn generate_managed(
     );
     let launch = &route.launch;
     let prefix = command_prefix(&launch.name, &launch.host_enter, &launch.binaries)?;
+    let warm_up = warm_up(&launch.name, &prefix, owner_uid)?;
     let (config, working) = route.paths(scope);
     let path = |value: &Path| quote(value.to_str().context("Guest paths must be UTF-8")?);
     let working = quote(&format!(
@@ -136,7 +187,7 @@ pub fn generate_managed(
             "--system ", "--scope system ", "multi-user.target",
         ),
     };
-    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (managed Distrobox)\n{dependencies}\n[Service]\n{account}ExecStart={prefix} /usr/bin/env {working} {daemon} {mode}--config {config} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service {stop_scope}--invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy={target}\n"))
+    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (managed Distrobox)\n{dependencies}\n[Service]\n{account}{warm_up}ExecStart={prefix} /usr/bin/env {working} {daemon} {mode}--config {config} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service {stop_scope}--invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy={target}\n"))
 }
 
 pub fn generate_system(
@@ -160,6 +211,7 @@ pub fn generate_system(
             .context("Configuration path must be UTF-8")?,
     )?;
     let prefix = command_prefix(name, host_enter, guest_binaries)?;
+    let warm_up = warm_up(name, &prefix, owner_uid)?;
     let wait = wrapper_wait()?;
     let daemon = quote(
         guest_binaries
@@ -173,7 +225,7 @@ pub fn generate_system(
             .to_str()
             .context("Guest binary path must be UTF-8")?,
     )?;
-    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (Distrobox system mode)\nRequires=user@{owner_uid}.service\nAfter=user@{owner_uid}.service\n\n[Service]\nUser={owner_uid}\nEnvironment=XDG_RUNTIME_DIR=/run/user/{owner_uid}\nEnvironment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{owner_uid}/bus\nRuntimeDirectory=lianli\nRuntimeDirectoryMode=0755\nExecStart={prefix} {daemon} --system --config {config} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service --scope system --invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy=multi-user.target\n"))
+    Ok(format!("[Unit]\nDescription=Lian Li Linux Daemon (Distrobox system mode)\nRequires=user@{owner_uid}.service\nAfter=user@{owner_uid}.service\n\n[Service]\nUser={owner_uid}\nEnvironment=XDG_RUNTIME_DIR=/run/user/{owner_uid}\nEnvironment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{owner_uid}/bus\nRuntimeDirectory=lianli\nRuntimeDirectoryMode=0755\n{warm_up}ExecStart={prefix} {daemon} --system --config {config} --service-invocation ${{INVOCATION_ID}}\nExecStop={prefix} {control} stop-service --scope system --invocation-id ${{INVOCATION_ID}}\nExecStop={wait}\nRestart=on-failure\nRestartSec=5s\nKillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=120s\n\n[Install]\nWantedBy=multi-user.target\n"))
 }
 
 pub fn session_guidance(name: &str) -> Result<String> {
@@ -258,6 +310,7 @@ mod tests {
             "my box",
             Path::new("/opt/host tools/distrobox-enter"),
             Path::new("/opt/app $USER %i"),
+            1000,
         )
         .unwrap();
         assert!(unit.contains("ExecStart=/usr/bin/env --unset=INVOCATION_ID \"/opt/host tools/distrobox-enter\" --name \"my box\" -- \"/opt/app $$USER %%i/lianli-session\" --login-start --service-invocation ${INVOCATION_ID}\n"));
@@ -268,7 +321,8 @@ mod tests {
         assert!(generate_session(
             "box\nother",
             Path::new("/usr/bin/distrobox-enter"),
-            Path::new("/usr/bin")
+            Path::new("/usr/bin"),
+            1000
         )
         .is_err());
     }
@@ -279,6 +333,7 @@ mod tests {
             "my box",
             Path::new("/opt/host tools/distrobox-enter"),
             Path::new("/opt/app \"quoted\" \\ $USER %i"),
+            1000,
         )
         .unwrap();
         assert!(unit.contains("ExecStart=/usr/bin/env --unset=INVOCATION_ID \"/opt/host tools/distrobox-enter\" --name \"my box\" -- \"/opt/app \\\"quoted\\\" \\\\ $$USER %%i/lianli-daemon\" --service-invocation ${INVOCATION_ID}\n"));
@@ -290,6 +345,7 @@ mod tests {
             "my box",
             Path::new("/usr/bin/distrobox-enter"),
             Path::new("/usr/bin"),
+            1000,
         )
         .unwrap();
         assert!(session.contains("KillMode=control-group\nSendSIGKILL=no\nTimeoutStopSec=30s"));
@@ -308,7 +364,8 @@ mod tests {
             assert!(generate(
                 name,
                 Path::new("/usr/bin/distrobox-enter"),
-                Path::new("/usr/bin")
+                Path::new("/usr/bin"),
+                1000
             )
             .is_err());
             assert!(guidance(name).is_err());
@@ -319,13 +376,82 @@ mod tests {
             "/opt/$HOME/distrobox-enter",
             "/opt/line\nbreak/distrobox-enter",
         ] {
-            assert!(generate("box", Path::new(path), Path::new("/usr/bin")).is_err());
+            assert!(generate("box", Path::new(path), Path::new("/usr/bin"), 1000).is_err());
         }
         assert!(generate(
             "box",
             Path::new("/usr/bin/distrobox-enter"),
-            Path::new("relative")
+            Path::new("relative"),
+            1000
         )
         .is_err());
+        assert!(generate(
+            "box",
+            Path::new("/usr/bin/distrobox-enter"),
+            Path::new("/usr/bin"),
+            0
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn every_unit_for_a_box_serializes_its_bounded_warm_up_on_one_owner_lock() {
+        use crate::container_destination::{Launch, Route};
+        use lianli_shared::services::ServiceScope;
+        let enter = Path::new("/usr/bin/distrobox-enter");
+        let binaries = Path::new("/usr/bin");
+        let route = Route {
+            launch: Launch {
+                name: "my box".into(),
+                host_enter: enter.into(),
+                binaries: binaries.into(),
+            },
+            user_config: "/home/user/config.json".into(),
+            system_config: "/home/user/system/config.json".into(),
+            user_working_directory: "/home/user".into(),
+            system_working_directory: "/home/user".into(),
+        };
+        let warm_up = "ExecStartPre=/usr/bin/flock --close \"/run/user/1000/lianli-distrobox-my_box.lock\" /usr/bin/env --unset=INVOCATION_ID \"/usr/bin/distrobox-enter\" --name \"my box\" -- /usr/bin/true\nTimeoutStartSec=90s\nExecStart=";
+        for unit in [
+            generate("my box", enter, binaries, 1000).unwrap(),
+            generate_session("my box", enter, binaries, 1000).unwrap(),
+            generate_system("my box", enter, binaries, 1000, Path::new("/state.json")).unwrap(),
+            generate_managed(&route, ServiceScope::User, 1000).unwrap(),
+            generate_managed(&route, ServiceScope::System, 1000).unwrap(),
+        ] {
+            assert!(unit.contains(warm_up), "{unit}");
+            assert_eq!(unit.matches("ExecStartPre=").count(), 1);
+        }
+        assert!(generate("box.2-a_b", enter, binaries, 1000)
+            .unwrap()
+            .contains(" --close \"/run/user/1000/lianli-distrobox-box.2-a_b.lock\" "));
+        assert!(!generate("other", enter, binaries, 1000)
+            .unwrap()
+            .contains("lianli-distrobox-my_box.lock"));
+    }
+
+    #[test]
+    fn units_installed_before_the_warm_up_are_recognized_for_replacement() {
+        let enter = Path::new("/usr/bin/distrobox-enter");
+        let binaries = Path::new("/usr/bin");
+        let current = generate("box", enter, binaries, 1000).unwrap();
+        let before = current
+            .lines()
+            .filter(|line| !line.starts_with("ExecStartPre=") && *line != "TimeoutStartSec=90s")
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_ne!(before, current);
+        assert!(before.contains("[Service]\nExecStart=/usr/bin/env "));
+        assert!(matches_installed(&before, &current));
+        assert!(matches_installed(
+            &before.replace("Lian Li Linux Daemon", "Lian Li Daemon"),
+            &current
+        ));
+        assert!(!matches_installed(
+            &before.replace("ExecStart=", "ExecStart=/bin/false "),
+            &current
+        ));
+        let other_box = generate("other", enter, binaries, 1000).unwrap();
+        assert!(!matches_installed(&before, &other_box));
     }
 }

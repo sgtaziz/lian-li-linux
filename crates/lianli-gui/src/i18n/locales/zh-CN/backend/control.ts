@@ -14,6 +14,8 @@ const messages: typeof en = {
     interrupted: "服务验证已中断。重试前请重新检查服务。",
     alreadyRunning: "另一个服务操作正在进行",
     dispatchFailed: "操作未重试。如果请求超时，请重新检查服务状态：{error}",
+    ownerUnverified: "无法验证硬件所有者进程",
+    unownedDaemonAnswers: "有守护进程正在响应此服务，但它不是硬件所有者。请等待其启动完成，然后重新检查服务",
   },
   switch: {
     checkingPrerequisites: "正在检查服务切换的前提条件…",
