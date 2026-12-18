@@ -181,6 +181,22 @@ reported as a name conflict instead of claiming another worker's output.
 The capture connection does not set a Wayland position override, because Hyprland
 would give that override priority over subsequent native layout changes.
 
+Rotation follows the output's monitor rules, including catch-all rules. Rotations
+(transforms `1` to `3`) are applied. On Hyprland 0.57 and newer, screencopy returns
+a rotated output's logical image, so capture turns each frame back to the panel's
+native orientation, which costs one extra frame buffer and a CPU pass per frame.
+Earlier releases return frames already rotated for the panel. For quarter turns on
+non-square panels the frame size shows whether a frame still needs turning;
+otherwise the running Hyprland version decides, so Hyprland development builds
+that already return logical images but still report 0.56 leave 180° turns and
+square panels unrotated. Flipped transforms (`4` to `7`) are replaced with normal:
+the panel shows the desktop unrotated and `lianli-session` logs a warning. Output
+settings applied by the capture connection override monitor rules until that
+capture stops, so a changed transform takes effect the next time capture starts,
+for example after an LCD → Desktop switch or a `lianli-session.service` restart.
+To keep a panel unrotated under a catch-all rule that sets a transform, give its
+`LianLi-…` output its own rule with transform `0`.
+
 Capture composites the cursor, requests a full initial frame and then waits for
 damage. One capture is outstanding at a time. Shared capture storage is an
 anonymous memfd sealed against resizing; CPU playback uses a separate stable
