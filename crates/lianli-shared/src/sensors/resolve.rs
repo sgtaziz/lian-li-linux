@@ -1,3 +1,4 @@
+use super::enumerate::net_disk::RATE_DIVIDER;
 use super::enumerate::{pci_id_from_path, unit_for};
 use super::{RateState, ResolvedSensor, SensorSource};
 use std::io::Write;
@@ -48,13 +49,13 @@ pub fn resolve_sensor(source: &SensorSource, divider: usize) -> Option<ResolvedS
         SensorSource::NetworkRate { iface, direction } => Some(ResolvedSensor::NetworkRate {
             iface: iface.clone(),
             direction: *direction,
-            divider,
+            divider: RATE_DIVIDER,
             state: Arc::new(Mutex::new(RateState::default())),
         }),
         SensorSource::DiskRate { device, direction } => Some(ResolvedSensor::DiskRate {
             device: device.clone(),
             direction: *direction,
-            divider,
+            divider: RATE_DIVIDER,
             state: Arc::new(Mutex::new(RateState::default())),
         }),
     }
@@ -285,6 +286,38 @@ mod hwmon_tests {
         std::fs::write(chip.join("temp1_input"), "45000\n").unwrap();
         let resolved = resolve_hwmon(root.path(), "amdgpu", "temp1", "").unwrap();
         assert_eq!(super::super::read_sensor_value(&resolved).unwrap(), 45.0);
+    }
+
+    #[test]
+    fn rate_sensors_use_megabyte_divider_when_not_enumerated() {
+        let network = resolve_sensor(
+            &SensorSource::NetworkRate {
+                iface: "wg0".into(),
+                direction: super::super::NetDirection::Rx,
+            },
+            1,
+        );
+        assert!(matches!(
+            network,
+            Some(ResolvedSensor::NetworkRate {
+                divider: 1_000_000,
+                ..
+            })
+        ));
+        let disk = resolve_sensor(
+            &SensorSource::DiskRate {
+                device: "sdz".into(),
+                direction: super::super::DiskDirection::Read,
+            },
+            1,
+        );
+        assert!(matches!(
+            disk,
+            Some(ResolvedSensor::DiskRate {
+                divider: 1_000_000,
+                ..
+            })
+        ));
     }
 
     #[test]

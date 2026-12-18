@@ -3,6 +3,8 @@
 
 use crate::sensors::{DiskDirection, NetDirection, SensorInfo, SensorSource, Unit};
 
+pub const RATE_DIVIDER: usize = 1_000_000;
+
 /// Emit Rx/Tx rate sensors for every non-loopback network interface.
 pub fn enumerate_network(sensors: &mut Vec<SensorInfo>) {
     let Ok(content) = std::fs::read_to_string("/proc/net/dev") else {
@@ -28,7 +30,7 @@ pub fn enumerate_network(sensors: &mut Vec<SensorInfo>) {
             },
             sensor_name: None,
             display_name: Some(format!("Network {iface}: Rx")),
-            divider: 1_000_000,
+            divider: RATE_DIVIDER,
             unit: Unit::MBps,
             current_value: Some(0.0),
         });
@@ -39,7 +41,7 @@ pub fn enumerate_network(sensors: &mut Vec<SensorInfo>) {
             },
             sensor_name: None,
             display_name: Some(format!("Network {iface}: Tx")),
-            divider: 1_000_000,
+            divider: RATE_DIVIDER,
             unit: Unit::MBps,
             current_value: Some(0.0),
         });
@@ -78,7 +80,7 @@ pub fn enumerate_disk(sensors: &mut Vec<SensorInfo>) {
             },
             sensor_name: None,
             display_name: Some(format!("Disk {device}: Read")),
-            divider: 1_000_000,
+            divider: RATE_DIVIDER,
             unit: Unit::MBps,
             current_value: Some(0.0),
         });
@@ -89,7 +91,7 @@ pub fn enumerate_disk(sensors: &mut Vec<SensorInfo>) {
             },
             sensor_name: None,
             display_name: Some(format!("Disk {device}: Write")),
-            divider: 1_000_000,
+            divider: RATE_DIVIDER,
             unit: Unit::MBps,
             current_value: Some(0.0),
         });
