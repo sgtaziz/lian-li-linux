@@ -29,9 +29,16 @@ enum Message {
         config_name: String,
         assets: usize,
         files: usize,
+        #[serde(default)]
+        theme_files: usize,
     },
     Asset {
         path: PathBuf,
+    },
+    ThemeFile {
+        theme: String,
+        path: PathBuf,
+        bytes: u64,
     },
     State {
         path: PathBuf,
@@ -46,6 +53,7 @@ enum Message {
 enum Reply {
     Ready,
     Copied(PathBuf),
+    ThemeCopied,
     StateAccepted,
     Prepared,
 }
@@ -72,6 +80,14 @@ pub struct PreparedTransfer {
     pub state_files: usize,
     pub media_files: usize,
     pub media_bytes: u64,
+    #[serde(default)]
+    pub themes: Vec<String>,
+    #[serde(default)]
+    pub theme_files: usize,
+    #[serde(default)]
+    pub theme_bytes: u64,
+    #[serde(default)]
+    pub theme_generation: Option<String>,
 }
 
 pub fn prepare_native(scope: ServiceScope) -> Result<PreparedTransfer> {
@@ -263,12 +279,23 @@ pub(crate) fn validate_preparation(
             && (1..=259).contains(&prepared.state_files)
             && prepared.media_files <= 4096
             && prepared.media_bytes <= 8 * 1024 * 1024 * 1024
-            && [&prepared.state_generation, &prepared.media_generation]
-                .into_iter()
-                .all(|value| value
-                    .as_ref()
-                    .is_none_or(|value| value.len() == 64
-                        && value.bytes().all(|byte| byte.is_ascii_hexdigit()))),
+            && prepared.themes.len() <= crate::theme_transfer::MAX_THEMES
+            && prepared
+                .themes
+                .iter()
+                .all(|theme| crate::theme_transfer::valid_id(theme))
+            && prepared.theme_files <= crate::theme_transfer::MAX_FILES
+            && prepared.theme_bytes <= crate::theme_transfer::MAX_BYTES
+            && prepared.themes.is_empty() == prepared.theme_generation.is_none()
+            && [
+                &prepared.state_generation,
+                &prepared.media_generation,
+                &prepared.theme_generation,
+            ]
+            .into_iter()
+            .all(|value| value.as_ref().is_none_or(
+                |value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            )),
         "Invalid or unsupported prepared transfer paths and limits"
     );
     Ok(())
@@ -316,12 +343,26 @@ fn send_snapshot(
         .file_name()
         .and_then(OsStr::to_str)
         .context("Invalid source config filename")?;
+    let config_path = if config.is_absolute() {
+        config.to_path_buf()
+    } else {
+        working.join(config)
+    };
+    let library = lianli_shared::theme3d::library_folder(&config_path);
+    let themes = snapshot
+        .files
+        .iter()
+        .find(|file| file.relative_path == Path::new(config_name))
+        .map(|file| crate::theme_transfer::referenced(&file.bytes))
+        .unwrap_or_default();
+    let theme_files = crate::theme_transfer::collect(&library, &themes);
     channel.send(
         &Message::Begin {
             generation: snapshot.summary.generation.clone(),
             config_name: config_name.into(),
             assets: paths.len(),
             files: snapshot.files.len(),
+            theme_files: theme_files.len(),
         },
         None,
     )?;
@@ -345,6 +386,22 @@ fn send_snapshot(
         );
         mapped.insert(path.clone(), destination);
         identities.push((path, identity));
+    }
+    for file in &theme_files {
+        control.check()?;
+        let source = crate::theme_transfer::open_source(&library, file)?;
+        channel.send(
+            &Message::ThemeFile {
+                theme: file.theme.clone(),
+                path: file.path.clone(),
+                bytes: file.bytes,
+            },
+            Some(source.as_fd()),
+        )?;
+        ensure!(
+            matches!(reply(channel)?, Reply::ThemeCopied),
+            "Destination did not acknowledge a copied 3D theme file"
+        );
     }
     let files = snapshot.rewrite_paths(&mapped)?;
     for file in files {
@@ -417,6 +474,7 @@ fn receive_into(
         config_name,
         assets,
         files,
+        theme_files,
     } = message
     else {
         anyhow::bail!("Missing state transfer introduction")
@@ -425,6 +483,7 @@ fn receive_into(
         generation.len() == 64
             && generation.bytes().all(|byte| byte.is_ascii_hexdigit())
             && assets <= 4096
+            && theme_files <= crate::theme_transfer::MAX_FILES
             && (1..=259).contains(&files),
         "Invalid state transfer limits or generation"
     );
@@ -477,6 +536,22 @@ fn receive_into(
         media.paths().len() == assets,
         "Duplicate media descriptors in state transfer"
     );
+    let mut themes = crate::theme_transfer::Staging::new(stage.path());
+    for _ in 0..theme_files {
+        control.check()?;
+        let (message, descriptor): (Message, _) = channel.receive()?;
+        let Message::ThemeFile { theme, path, bytes } = message else {
+            anyhow::bail!("Expected the next 3D theme descriptor")
+        };
+        let descriptor = descriptor.context("Missing 3D theme descriptor")?;
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFL) };
+        ensure!(
+            flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY && flags & libc::O_PATH == 0,
+            "3D theme transfer requires a readable, read-only descriptor"
+        );
+        themes.add(&theme, &path, bytes, &File::from(descriptor), &control)?;
+        channel.send(&Reply::ThemeCopied, None)?;
+    }
     let mut saved = BTreeMap::new();
     let mut total = 0;
     for _ in 0..files {
@@ -562,6 +637,7 @@ fn receive_into(
         })
         .collect::<Vec<_>>();
     validate(&staged_dependencies)?;
+    let themes = themes.finish()?;
     verify_destination_unchanged(destination)?;
     let mut prepared = PreparedTransfer {
         version: 1,
@@ -588,6 +664,10 @@ fn receive_into(
         state_files: saved.len(),
         media_files: media.unique_files(),
         media_bytes: media.stored_bytes(),
+        theme_files: themes.as_ref().map_or(0, |staged| staged.files),
+        theme_bytes: themes.as_ref().map_or(0, |staged| staged.bytes),
+        theme_generation: themes.as_ref().map(|staged| staged.generation.clone()),
+        themes: themes.map(|staged| staged.themes).unwrap_or_default(),
     };
     prepared.media_directory = media.retain()?;
     let manifest_bytes = serde_json::to_vec(&prepared)?;
@@ -766,6 +846,15 @@ pub fn begin_publication(
         &expected.working_directory,
         expected.destination_generation.as_deref(),
     )?;
+    if let Some(generation) = &expected.theme_generation {
+        ensure!(
+            crate::theme_transfer::fingerprint(&stage.path().join(crate::theme_transfer::STAGE))?
+                == *generation,
+            "Prepared 3D themes changed. Prepare the transfer again"
+        );
+        // Extra themes are harmless if state publication later rolls back.
+        crate::theme_transfer::publish(&root, &stage, &expected.themes)?;
+    }
     let media = MediaPublication {
         id: expected.id.clone(),
         preparation: expected.directory.clone(),
@@ -997,7 +1086,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-pub(crate) use tests::prepared_fixture;
+pub(crate) use tests::{prepared_fixture, prepared_theme_fixture};
 
 #[cfg(test)]
 mod tests {
@@ -1072,6 +1161,79 @@ mod tests {
         let (sent, received) = transfer(&config, source.path(), &destination(target.path()));
         sent.unwrap();
         (source, target, received.unwrap())
+    }
+
+    pub(crate) fn prepared_theme_fixture(
+    ) -> (tempfile::TempDir, tempfile::TempDir, PreparedTransfer) {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let library = source.path().join("3d-themes");
+        for theme in ["fresh", "kept", "unused"] {
+            crate::theme_transfer::tests::write_theme(&library, theme);
+        }
+        let config = source.path().join("config.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(&serde_json::json!({"lcds": [
+                {"index": 0, "type": "video", "path": "3d-themes/fresh/video.mp4",
+                 "theme3d": {"theme": "fresh"}},
+                {"index": 1, "type": "video", "path": "3d-themes/kept/video.mp4",
+                 "theme3d": {"theme": "kept"}}
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let kept = target.path().join("3d-themes/kept");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("theme.json"), b"destination copy").unwrap();
+        let (sent, received) = transfer(&config, source.path(), &destination(target.path()));
+        sent.unwrap();
+        (source, target, received.unwrap())
+    }
+
+    #[test]
+    fn transfers_referenced_3d_themes_without_replacing_destination_themes() {
+        let (_source, target, prepared) = prepared_theme_fixture();
+        assert_eq!(prepared.themes, ["fresh", "kept"]);
+        assert_eq!(prepared.theme_files, 10);
+        assert!(!target.path().join("3d-themes/fresh").exists());
+        begin_publication(&prepared).unwrap().publish().unwrap();
+        let library = target.path().join("3d-themes");
+        assert_eq!(
+            fs::read(library.join("fresh/sprites/label/CPU.png")).unwrap(),
+            b"sprites/label/CPU.png"
+        );
+        assert_eq!(
+            fs::read(library.join("kept/theme.json")).unwrap(),
+            b"destination copy"
+        );
+        assert!(!library.join("unused").exists());
+    }
+
+    #[test]
+    fn changed_staged_themes_block_publication_before_state_changes() {
+        let (_source, target, prepared) = prepared_theme_fixture();
+        let staged = target
+            .path()
+            .join(&prepared.directory)
+            .join("3d-themes/fresh/theme.json");
+        fs::write(&staged, b"{}").unwrap();
+        let before = fs::read(&prepared.config_path).ok();
+        assert!(begin_publication(&prepared).is_err());
+        assert!(!target.path().join("3d-themes/fresh").exists());
+        assert_eq!(fs::read(&prepared.config_path).ok(), before);
+    }
+
+    #[test]
+    fn receipts_without_theme_fields_still_load() {
+        let (_source, _target, prepared) = prepared_fixture();
+        let mut value = serde_json::to_value(&prepared).unwrap();
+        for field in ["themes", "theme_files", "theme_bytes", "theme_generation"] {
+            value.as_object_mut().unwrap().remove(field);
+        }
+        let parsed: PreparedTransfer = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, prepared);
+        validate_preparation(&parsed, &parsed.config_path, ID).unwrap();
     }
 
     #[test]
@@ -1467,6 +1629,7 @@ mod tests {
                             config_name: "config.json".into(),
                             assets: 1,
                             files: 1,
+                            theme_files: 0,
                         },
                         None,
                     )
@@ -1577,6 +1740,7 @@ mod tests {
                         config_name: "config.json".into(),
                         assets: 0,
                         files: 1,
+                        theme_files: 0,
                     },
                     None,
                 )

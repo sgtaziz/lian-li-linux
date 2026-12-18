@@ -287,6 +287,8 @@ enum Role {
     State,
     Profiles,
     Media,
+    Themes,
+    Theme,
 }
 
 struct Tree {
@@ -330,6 +332,9 @@ fn inventory(
             (Role::Root, "state") => Some(Role::State),
             (Role::Root, name) if name == expected.media_directory => Some(Role::Media),
             (Role::State, "profiles") => Some(Role::Profiles),
+            (Role::Root, crate::theme_transfer::STAGE) => Some(Role::Themes),
+            (Role::Themes, _) => Some(Role::Theme),
+            (Role::Theme, _) if metadata.is_dir() => Some(Role::Theme),
             _ => None,
         };
         let children = if let Some(child_role) = child_role {
@@ -385,6 +390,11 @@ fn inventory(
                         "Unexpected staged media filename"
                     );
                 }
+                Role::Themes => anyhow::bail!("Unexpected staged 3D theme file"),
+                Role::Theme => ensure!(
+                    crate::theme_transfer::valid_path(Path::new(&name)),
+                    "Unexpected staged 3D theme filename"
+                ),
             }
             None
         };
@@ -432,6 +442,28 @@ mod tests {
             format!(".lianli-cleanup-{}.json", expected.id),
             format!(".lianli-migration-{}-finished", expected.id),
         )
+    }
+
+    #[test]
+    fn cleanup_removes_staged_themes_left_after_add_only_publication() {
+        let (_source, target, prepared) = crate::state_transfer::prepared_theme_fixture();
+        crate::state_transfer::begin_publication(&prepared)
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert!(target
+            .path()
+            .join(&prepared.directory)
+            .join("3d-themes/kept/sprites/label/CPU.png")
+            .is_file());
+        finish(&prepared).unwrap();
+        finish(&prepared).unwrap();
+        assert!(!target.path().join(&prepared.directory).exists());
+        assert!(target.path().join("3d-themes/fresh/theme.json").is_file());
+        assert_eq!(
+            fs::read(target.path().join("3d-themes/kept/theme.json")).unwrap(),
+            b"destination copy"
+        );
     }
 
     #[test]
