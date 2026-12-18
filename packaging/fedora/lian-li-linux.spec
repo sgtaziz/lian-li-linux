@@ -1,5 +1,5 @@
 Name:           lian-li-linux
-Version:        1.3.5
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        Open-source Linux replacement for L-Connect 3
 

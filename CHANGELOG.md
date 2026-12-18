@@ -3,6 +3,20 @@
 Generated from git history by git-cliff (see .github/cliff.toml).
 Regenerate rather than editing by hand.
 
+## v1.4.0 — 2026-12-18
+
+### Features
+- **desktop**: Follow Hyprland monitor-rule rotation  ([#329](https://github.com/sgtaziz/lian-li-linux/pull/329))
+- **hydroshift**: Plan and control OLED Curve screen movement  ([#330](https://github.com/sgtaziz/lian-li-linux/pull/330))
+- **hydroshift**: Import and play OLED Curve 3D themes  ([#331](https://github.com/sgtaziz/lian-li-linux/pull/331))
+
+### Fixes
+- **sensors**: Always scale rates to MB/s (fixes [#320](https://github.com/sgtaziz/lian-li-linux/issues/320))
+- **gui**: Keep rate sensor sources selected (fixes [#319](https://github.com/sgtaziz/lian-li-linux/issues/319))
+- **gui**: Ignore re-selecting the current option (fixes [#321](https://github.com/sgtaziz/lian-li-linux/issues/321))
+- **wireless**: Stop repeated rx conflict rebinds (fixes [#324](https://github.com/sgtaziz/lian-li-linux/issues/324))
+- **distrobox**: Serialize box startup (fixes [#328](https://github.com/sgtaziz/lian-li-linux/issues/328))
+
 ## v1.3.5 — 2026-12-08
 
 ### Features
