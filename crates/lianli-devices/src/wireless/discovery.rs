@@ -531,8 +531,9 @@ impl DeviceHealth {
             );
         }
         let committed = commit_streak(&mut self.identity_cand, reported).is_some();
-        let keeps_layout =
-            rec.fan_type != WirelessFanType::Unknown || self.published.fan_type == rec.fan_type;
+        let keeps_layout = (rec.fan_type != WirelessFanType::Unknown
+            || self.published.fan_type == rec.fan_type)
+            && (reported.fan_count > 0 || published.fan_count == 0);
         if committed && keeps_layout {
             info!(
                 "{} changed from {:?} {published:?} to {:?} {reported:?}",
