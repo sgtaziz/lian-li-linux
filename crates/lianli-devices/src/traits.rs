@@ -295,9 +295,6 @@ pub trait LcdDevice: Send + Sync {
     }
     fn set_brightness(&self, brightness: u8) -> Result<()>;
     fn set_rotation(&self, degrees: u16) -> Result<()>;
-    fn switch_to_desktop_mode(&mut self) -> Result<()> {
-        anyhow::bail!("Desktop mode switch is not supported by this LCD backend")
-    }
     fn initialize(&mut self) -> Result<()>;
     /// Long initialization can run without retaining the caller's LCD mutex.
     fn initialization_task(&self) -> Option<Box<dyn FnOnce() -> Result<()> + Send>> {

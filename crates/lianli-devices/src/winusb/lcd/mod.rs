@@ -207,10 +207,6 @@ impl LcdDevice for WinUsbLcdDevice {
         self.shared_transport().ensure_storage_ready()?;
         self.0.initialize()
     }
-
-    fn switch_to_desktop_mode(&mut self) -> Result<()> {
-        WinUsbLcdDevice::switch_to_desktop_mode(self)
-    }
 }
 
 fn make_device(device: Device<UsbContext>, pid: u16) -> Result<BoxedWinUsbLcd> {
