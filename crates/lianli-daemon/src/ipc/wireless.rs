@@ -184,6 +184,16 @@ pub fn unbind_all(tx: EventSender) -> IpcResponse {
     IpcResponse::ok(serde_json::json!({"message": "Unbind all queued."}))
 }
 
+pub fn set_bind_lock(state: &std::sync::Arc<parking_lot::Mutex<super::DaemonState>>, tx: EventSender, locked: bool) -> IpcResponse {
+    if tx.send(DaemonEvent::SetWirelessBindLock { locked }).is_err() {
+        return queue_disconnected();
+    }
+    if let Some(cfg) = state.lock().config.as_mut() {
+        cfg.wireless_bind_locked = locked;
+    }
+    IpcResponse::ok(serde_json::json!({ "wireless_bind_locked": locked }))
+}
+
 pub fn get_channel(state: &std::sync::Arc<parking_lot::Mutex<super::DaemonState>>) -> IpcResponse {
     let state = state.lock();
     if let Some(dev) = state

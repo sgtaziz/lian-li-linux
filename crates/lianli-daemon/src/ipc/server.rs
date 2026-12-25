@@ -507,6 +507,7 @@ fn handle_request(
         }
         IpcRequest::BindAllWireless => super::wireless::bind_all(tx),
         IpcRequest::UnbindAllWireless => super::wireless::unbind_all(tx),
+        IpcRequest::SetWirelessBindLock { locked } => super::wireless::set_bind_lock(state, tx, locked),
         IpcRequest::GetChannel => super::wireless::get_channel(state),
         IpcRequest::SetMergeLightingConfig { config } => {
             let mut rgb = state

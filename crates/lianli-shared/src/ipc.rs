@@ -299,6 +299,7 @@ pub enum IpcRequest {
     },
     BindAllWireless,
     UnbindAllWireless,
+    SetWirelessBindLock { locked: bool },
     GetChannel,
     SetMergeLightingConfig {
         config: crate::rgb::MergeLightingConfig,
@@ -419,6 +420,7 @@ impl IpcRequest {
             | Self::DisableLc217Wifi { .. }
             | Self::BindAllWireless
             | Self::UnbindAllWireless
+            | Self::SetWirelessBindLock { .. }
             | Self::SetMergeLightingConfig { .. }
             | Self::SaveDeviceProfile { .. }
             | Self::DeleteDeviceProfile { .. }

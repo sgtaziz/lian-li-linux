@@ -295,6 +295,8 @@ pub struct AppConfig {
     #[serde(default = "default_drift_interval_ms")]
     pub rgb_drift_detection_interval_ms: u64,
     #[serde(default)]
+    pub wireless_bind_locked: bool,
+    #[serde(default)]
     pub h264_disabled: BTreeSet<String>,
 }
 
@@ -336,6 +338,7 @@ impl Default for AppConfig {
             thermal_alert: ThermalAlertSettings::default(),
             rgb_drift_detection_enabled: default_true(),
             rgb_drift_detection_interval_ms: default_drift_interval_ms(),
+            wireless_bind_locked: false,
             h264_disabled: BTreeSet::new(),
         }
     }

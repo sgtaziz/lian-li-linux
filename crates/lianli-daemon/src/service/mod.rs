@@ -79,6 +79,7 @@ fn event_label(event: &DaemonEvent) -> &'static str {
         DaemonEvent::StopPixelClean { .. } => "StopPixelClean",
         DaemonEvent::BindAll => "BindAll",
         DaemonEvent::UnbindAll => "UnbindAll",
+        DaemonEvent::SetWirelessBindLock { .. } => "SetWirelessBindLock",
         DaemonEvent::Shutdown => "Shutdown",
     }
 }
@@ -231,6 +232,7 @@ pub enum DaemonEvent {
     },
     BindAll,
     UnbindAll,
+    SetWirelessBindLock { locked: bool },
     Shutdown, // SIGINT/SIGTERM received, exit the event loop cleanly
 }
 
@@ -1124,20 +1126,43 @@ impl ServiceManager {
                     }
                 }
                 DaemonEvent::BindAll => {
-                    for dev in self.wireless.unbound_devices() {
-                        if let Err(e) = self.wireless.bind_device(&dev.mac) {
-                            warn!("Failed to bind {}: {e}", dev.mac_str());
+                    if self.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
+                        warn!("Ignoring BindAll while wireless bind lock is active");
+                    } else {
+                        for dev in self.wireless.unbound_devices() {
+                            if let Err(e) = self.wireless.bind_device(&dev.mac) {
+                                warn!("Failed to bind {}: {e}", dev.mac_str());
+                            }
                         }
+                        self.device_poll();
                     }
-                    self.device_poll();
                 }
                 DaemonEvent::UnbindAll => {
-                    for dev in self.wireless.devices() {
-                        if let Err(e) = self.wireless.unbind_device(&dev.mac) {
-                            warn!("Failed to unbind {}: {e}", dev.mac_str());
+                    if self.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
+                        warn!("Ignoring UnbindAll while wireless bind lock is active");
+                    } else {
+                        for dev in self.wireless.devices() {
+                            if let Err(e) = self.wireless.unbind_device(&dev.mac) {
+                                warn!("Failed to unbind {}: {e}", dev.mac_str());
+                            }
+                        }
+                        self.device_poll();
+                    }
+                }
+                DaemonEvent::SetWirelessBindLock { locked } => {
+                    if let Some(cfg) = self.config.as_mut() {
+                        cfg.wireless_bind_locked = locked;
+                        if let Ok(json) = serde_json::to_string_pretty(cfg) {
+                            if let Err(e) = std::fs::write(&self.config_path, json) {
+                                warn!("Failed to save wireless_bind_locked config: {e}");
+                            }
                         }
                     }
-                    self.device_poll();
+                    if locked {
+                        if let Err(e) = self.wireless.lock_bound_devices() {
+                            warn!("Failed to broadcast wireless bind lock: {e:#}");
+                        }
+                    }
                 }
                 DaemonEvent::SetLcdBrightness {
                     device_id,

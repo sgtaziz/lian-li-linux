@@ -1,7 +1,7 @@
 use super::controller::WirelessController;
 use super::discovery::{poll_and_discover, DiscoveredDevice, RX_SLOT_LIMIT};
 use super::{
-    WirelessFanType, RF_CHUNKS, RF_CHUNK_SIZE, RF_DATA_SIZE, RF_PWM_CMD, RF_SELECT, USB_CMD_SEND_RF,
+    WirelessFanType, RF_CHUNKS, RF_CHUNK_SIZE, RF_DATA_SIZE, RF_LOCK_BOUND, RF_PWM_CMD, RF_SELECT, USB_CMD_SEND_RF,
 };
 use anyhow::{bail, Context, Result};
 use lianli_shared::ui_message::{UiError, UiMessage};
@@ -19,6 +19,26 @@ impl WirelessController {
         self.converge_bind_state(mac, &master_mac, new_rx)?;
         self.confirm_binding(mac, true);
         self.save_rf_config()
+    }
+
+    pub fn lock_bound_devices(&self) -> Result<()> {
+        let master_mac = *self.master_mac.lock();
+        let master_ch = *self.master_channel.lock();
+        let mut rf_data = vec![0u8; RF_DATA_SIZE];
+        rf_data[0] = RF_SELECT;
+        rf_data[1] = RF_LOCK_BOUND;
+        rf_data[2..8].copy_from_slice(&[0xFF; 6]);
+        rf_data[8..14].copy_from_slice(&master_mac);
+        rf_data[14] = 0xFF;
+        self.tx_recover(|handle| {
+            for attempt in 0..3 {
+                if attempt > 0 { thread::sleep(Duration::from_millis(200)); }
+                self.send_rf_packet_addressed(handle, master_ch, 0xFF, &rf_data)?;
+            }
+            Ok(())
+        })?;
+        info!("Broadcast wireless bind lock on ch={}", master_ch);
+        Ok(())
     }
 
     pub fn unbind_device(&self, mac: &[u8; 6]) -> Result<()> {

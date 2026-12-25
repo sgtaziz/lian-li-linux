@@ -625,6 +625,7 @@ export interface AppConfig {
   thermal_alert: ThermalAlertSettings;
   rgb_drift_detection_enabled: boolean;
   rgb_drift_detection_interval_ms: number;
+  wireless_bind_locked: boolean;
   h264_disabled: string[];
 }
 
