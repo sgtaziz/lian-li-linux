@@ -103,6 +103,28 @@ fn invalid_device_id() -> IpcResponse {
     )
 }
 
+fn binding_locked() -> IpcResponse {
+    IpcResponse::error_ui(
+        "Wireless binding is locked",
+        UiMessage::new("daemon.wireless.bindingLocked"),
+    )
+}
+
+fn is_binding_locked(state: &super::DaemonState) -> bool {
+    state
+        .config
+        .as_ref()
+        .is_some_and(|config| config.wireless_bind_locked)
+}
+
+fn is_bound_here(state: &super::DaemonState, mac: &str) -> bool {
+    let device_id = format!("wireless:{mac}");
+    state
+        .devices
+        .iter()
+        .any(|device| device.device_id.eq_ignore_ascii_case(&device_id))
+}
+
 fn queue_disconnected() -> IpcResponse {
     IpcResponse::error_ui(
         "wireless command queue is disconnected",
@@ -123,8 +145,8 @@ fn queue_binding(state: &SharedState, tx: EventSender, mac: String, bind: bool) 
         return IpcResponse::from_error(&invalid_mac().into());
     }
     let mut state = state.lock();
-    if state.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-        return IpcResponse::error("Wireless binding is locked.");
+    if is_binding_locked(&state) && !(bind && is_bound_here(&state, &mac)) {
+        return binding_locked();
     }
     let operation_id = match state.wireless_operations.reserve() {
         Ok(id) => id,
@@ -174,8 +196,8 @@ pub fn disable_lc217_wifi(tx: EventSender, device_id: String, disable: bool) -> 
 }
 
 pub fn bind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
-    if state.lock().config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-        return IpcResponse::error("Wireless binding is locked.");
+    if is_binding_locked(&state.lock()) {
+        return binding_locked();
     }
     if tx.send(DaemonEvent::BindAll).is_err() {
         return queue_disconnected();
@@ -184,8 +206,8 @@ pub fn bind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
 }
 
 pub fn unbind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
-    if state.lock().config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-        return IpcResponse::error("Wireless binding is locked.");
+    if is_binding_locked(&state.lock()) {
+        return binding_locked();
     }
     if tx.send(DaemonEvent::UnbindAll).is_err() {
         return queue_disconnected();
@@ -195,16 +217,11 @@ pub fn unbind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
 
 pub fn set_bind_lock(state: &SharedState, tx: EventSender, locked: bool) -> IpcResponse {
     let mut state = state.lock();
-    if state.config.is_none() {
+    let Some(mut config) = state.config.clone() else {
         return super::no_config_loaded();
-    }
-    if tx.send(DaemonEvent::SetWirelessBindLock { locked }).is_err() {
-        return queue_disconnected();
-    }
-    if let Some(cfg) = state.config.as_mut() {
-        cfg.wireless_bind_locked = locked;
-    }
-    IpcResponse::ok(serde_json::json!({ "wireless_bind_locked": locked }))
+    };
+    config.wireless_bind_locked = locked;
+    super::persist_and_notify(&mut state, &tx, "SetWirelessBindLock", config)
 }
 
 pub fn get_channel(state: &std::sync::Arc<parking_lot::Mutex<super::DaemonState>>) -> IpcResponse {

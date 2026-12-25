@@ -196,5 +196,6 @@ export default {
     invalidDeviceId: "invalid device_id format",
     queueDisconnected: "wireless command queue is disconnected",
     noDevice: "no wireless device found",
+    bindingLocked: "Wireless binding is locked. Unlock it to bind or unbind devices.",
   },
 };

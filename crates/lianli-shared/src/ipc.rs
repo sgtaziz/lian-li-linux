@@ -299,7 +299,9 @@ pub enum IpcRequest {
     },
     BindAllWireless,
     UnbindAllWireless,
-    SetWirelessBindLock { locked: bool },
+    SetWirelessBindLock {
+        locked: bool,
+    },
     GetChannel,
     SetMergeLightingConfig {
         config: crate::rgb::MergeLightingConfig,

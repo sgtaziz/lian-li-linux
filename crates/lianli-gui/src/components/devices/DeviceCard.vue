@@ -340,7 +340,7 @@ async function ping() {
         size="tiny"
         type="warning"
         :loading="pending === 'bind'"
-        :disabled="isBindLocked || pending === 'bind' || pending === 'unbind'"
+        :disabled="pending === 'bind' || pending === 'unbind'"
         @click="onBind"
       >{{ pending === "bind" ? t("devices.card.rebinding") : t("devices.card.rebind") }}</n-button>
       <n-button

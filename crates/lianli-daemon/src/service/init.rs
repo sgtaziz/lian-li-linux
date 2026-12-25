@@ -46,11 +46,6 @@ impl ServiceManager {
             return;
         }
         self.connect_wireless_at_startup();
-        if self.wireless.is_connected() && self.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-            if let Err(e) = self.wireless.lock_bound_devices() {
-                warn!("Failed to re-broadcast wireless bind lock on startup: {e:#}");
-            }
-        }
         self.wireless_stable_count = self.wireless.devices().len();
         if self.wireless.has_discovered_devices() {
             std::thread::sleep(std::time::Duration::from_millis(500));

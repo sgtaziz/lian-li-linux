@@ -79,7 +79,6 @@ fn event_label(event: &DaemonEvent) -> &'static str {
         DaemonEvent::StopPixelClean { .. } => "StopPixelClean",
         DaemonEvent::BindAll => "BindAll",
         DaemonEvent::UnbindAll => "UnbindAll",
-        DaemonEvent::SetWirelessBindLock { .. } => "SetWirelessBindLock",
         DaemonEvent::Shutdown => "Shutdown",
     }
 }
@@ -232,7 +231,6 @@ pub enum DaemonEvent {
     },
     BindAll,
     UnbindAll,
-    SetWirelessBindLock { locked: bool },
     Shutdown, // SIGINT/SIGTERM received, exit the event loop cleanly
 }
 
@@ -1147,30 +1145,6 @@ impl ServiceManager {
                             }
                         }
                         self.device_poll();
-                    }
-                }
-                DaemonEvent::SetWirelessBindLock { locked } => {
-                    if let Some(cfg) = self.config.as_mut() {
-                        cfg.wireless_bind_locked = locked;
-                    }
-                    let latest_cfg = {
-                        let mut state = self.ipc.state.lock();
-                        if let Some(cfg) = state.config.as_mut() {
-                            cfg.wireless_bind_locked = locked;
-                            Some(cfg.clone())
-                        } else {
-                            self.config.clone()
-                        }
-                    };
-                    if let Some(cfg) = latest_cfg {
-                        if let Err(e) = crate::persistence::write_config(&self.config_path, &cfg) {
-                            warn!("Failed to save wireless_bind_locked config: {e:#}");
-                        }
-                    }
-                    if locked {
-                        if let Err(e) = self.wireless.lock_bound_devices() {
-                            warn!("Failed to broadcast wireless bind lock: {e:#}");
-                        }
                     }
                 }
                 DaemonEvent::SetLcdBrightness {
