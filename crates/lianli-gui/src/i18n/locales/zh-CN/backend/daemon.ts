@@ -198,6 +198,7 @@ const messages: typeof en = {
     invalidDeviceId: "device_id 格式无效",
     queueDisconnected: "无线命令队列已断开",
     noDevice: "未找到无线设备",
+    bindingLocked: "无线绑定已锁定。请先解锁，再绑定或解绑设备。",
   },
 };
 

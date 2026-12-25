@@ -112,6 +112,15 @@ const messages: typeof en = {
     desktopMode: "{name} (modo escritorio)",
   },
   wireless: {
+    lockBound: "Bloquear vinculación",
+    lockTitle: "¿Bloquear la vinculación inalámbrica?",
+    unlockTitle: "¿Desbloquear la vinculación inalámbrica?",
+    lockContent: "No podrás vincular ni desvincular dispositivos inalámbricos hasta que desbloquees la vinculación. Los dispositivos vinculados a este adaptador se pueden volver a vincular.",
+    unlockContent: "Podrás volver a vincular y desvincular dispositivos inalámbricos.",
+    lockConfirm: "Bloquear",
+    unlockConfirm: "Desbloquear",
+    lockedToast: "Vinculación inalámbrica bloqueada",
+    unlockedToast: "Vinculación inalámbrica desbloqueada",
     operationFailed: "Falló la operación inalámbrica",
     operationPending:
       "La operación inalámbrica sigue pendiente. Actualiza la lista de dispositivos para comprobar su estado.",

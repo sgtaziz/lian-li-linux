@@ -416,7 +416,7 @@ fn handle_request(
         }
         IpcRequest::GetTelemetry => super::system::get_telemetry(state),
 
-        IpcRequest::SetConfig { config } => {
+        IpcRequest::SetConfig { mut config } => {
             if let Some(error) = super::fan::validate_quantities(&config, &state.lock().devices) {
                 return error;
             }
@@ -431,6 +431,10 @@ fn handle_request(
             {
                 return error;
             }
+            config.wireless_bind_locked = state
+                .config
+                .as_ref()
+                .is_some_and(|current| current.wireless_bind_locked);
             super::persist_and_notify(&mut state, &tx, "SetConfig", *config)
         }
 
@@ -505,8 +509,11 @@ fn handle_request(
         IpcRequest::DisableLc217Wifi { device_id, disable } => {
             super::wireless::disable_lc217_wifi(tx, device_id, disable)
         }
-        IpcRequest::BindAllWireless => super::wireless::bind_all(tx),
-        IpcRequest::UnbindAllWireless => super::wireless::unbind_all(tx),
+        IpcRequest::BindAllWireless => super::wireless::bind_all(state, tx),
+        IpcRequest::UnbindAllWireless => super::wireless::unbind_all(state, tx),
+        IpcRequest::SetWirelessBindLock { locked } => {
+            super::wireless::set_bind_lock(state, tx, locked)
+        }
         IpcRequest::GetChannel => super::wireless::get_channel(state),
         IpcRequest::SetMergeLightingConfig { config } => {
             let mut rgb = state
@@ -1019,6 +1026,54 @@ mod tests {
                 tx.into()
             ),
             IpcResponse::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn bind_lock_survives_stale_config_and_rejects_new_bindings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let mut daemon = DaemonState::new(path.clone());
+        daemon.config = Some(AppConfig::default());
+        daemon.devices = vec![serde_json::from_value(serde_json::json!({
+            "device_id": "wireless:aa:bb:cc:dd:ee:01", "serial": "aa:bb:cc:dd:ee:01", "family": "SlInf", "name": "SL-INF", "has_lcd": false, "has_fan": true, "has_pump": false, "has_rgb": true, "mb_sync_support": false
+        }))
+        .unwrap()];
+        let state = Arc::new(Mutex::new(daemon));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let request = |request| handle_request(request, &state, tx.clone().into());
+        assert!(matches!(
+            request(IpcRequest::SetWirelessBindLock { locked: true }),
+            IpcResponse::Ok { .. }
+        ));
+        assert!(matches!(
+            request(IpcRequest::SetConfig {
+                config: Box::default()
+            }),
+            IpcResponse::Ok { .. }
+        ));
+        assert!(state.lock().config.as_ref().unwrap().wireless_bind_locked);
+        let saved: AppConfig = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.wireless_bind_locked);
+        for refused in [
+            IpcRequest::BindWirelessDevice {
+                mac: "aa:bb:cc:dd:ee:02".into(),
+            },
+            IpcRequest::UnbindWirelessDevice {
+                mac: "aa:bb:cc:dd:ee:01".into(),
+            },
+            IpcRequest::BindAllWireless,
+        ] {
+            let IpcResponse::Error { ui, .. } = request(refused) else {
+                panic!("locked binding change was accepted");
+            };
+            assert_eq!(ui.unwrap().key, "daemon.wireless.bindingLocked");
+        }
+        assert!(matches!(
+            request(IpcRequest::BindWirelessDevice {
+                mac: "aa:bb:cc:dd:ee:01".into(),
+            }),
+            IpcResponse::Ok { .. }
         ));
     }
 

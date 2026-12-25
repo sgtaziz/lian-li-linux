@@ -118,6 +118,7 @@ async function onSwitchDisplay() {
 }
 
 // ── Bind / unbind ──────────────────────────────────────────────────────────
+const isBindLocked = computed(() => config.config.wireless_bind_locked);
 const isUnboundWireless = computed(() => d.value.is_unbound_wireless);
 const isBoundWireless = computed(() => d.value.device_id.startsWith("wireless:"));
 const isBindOther = computed(() => d.value.wireless_bind_status === "bind_other");
@@ -331,7 +332,7 @@ async function ping() {
         size="tiny"
         :type="isBindOther ? 'warning' : 'primary'"
         :loading="pending === 'bind'"
-        :disabled="pending === 'bind' || (isBindOther && foreignOnline)"
+        :disabled="isBindLocked || pending === 'bind' || (isBindOther && foreignOnline)"
         @click="onBind"
       >{{ bindLabel }}</n-button>
       <n-button
@@ -346,7 +347,7 @@ async function ping() {
         v-if="isBoundWireless"
         size="tiny"
         :loading="pending === 'unbind'"
-        :disabled="pending === 'unbind' || pending === 'bind'"
+        :disabled="isBindLocked || pending === 'unbind' || pending === 'bind'"
         @click="onUnbind"
       >{{ pending === "unbind" ? t("devices.card.status.unbinding") : t("devices.card.unbind") }}</n-button>
       <button v-if="caps.rgb" class="ping-btn" :title="t('devices.card.identify')" @click="ping">

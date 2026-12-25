@@ -1,15 +1,52 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { useDialog, useMessage } from "naive-ui";
 import { useDevicesStore, type DisplaySwitchError } from "@/stores/devices";
+import { useConfigStore } from "@/stores/config";
+import { useIpc } from "@/composables/useIpc";
 import DeviceCard from "@/components/devices/DeviceCard.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
-import { Cpu, Fan, Monitor, Palette, Thermometer } from "lucide-vue-next";
+import { Cpu, Fan, Lock, Monitor, Palette, Thermometer, Unlock } from "lucide-vue-next";
 import { useThermalStore } from "@/stores/thermal";
 import { useTranslate } from "@/i18n";
 
 const devices = useDevicesStore();
+const config = useConfigStore();
 const thermal = useThermalStore();
+const dialog = useDialog();
+const message = useMessage();
+const ipc = useIpc();
 const t = useTranslate();
+const lockBusy = ref(false);
+const hasWirelessDevices = computed(() =>
+  devices.displayCards.some((d) => d.device_id.startsWith("wireless:") || d.is_unbound_wireless),
+);
+
+async function onToggleBindLock(nextLocked: boolean) {
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: t(nextLocked ? "devices.wireless.lockTitle" : "devices.wireless.unlockTitle"),
+      content: t(nextLocked ? "devices.wireless.lockContent" : "devices.wireless.unlockContent"),
+      positiveText: t(nextLocked ? "devices.wireless.lockConfirm" : "devices.wireless.unlockConfirm"),
+      negativeText: t("common.cancel"),
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
+  lockBusy.value = true;
+  try {
+    await ipc.request("SetWirelessBindLock", { locked: nextLocked });
+    config.config.wireless_bind_locked = nextLocked;
+    message.success(t(nextLocked ? "devices.wireless.lockedToast" : "devices.wireless.unlockedToast"));
+  } catch (err) {
+    message.error(String(err));
+  } finally {
+    lockBusy.value = false;
+  }
+}
 
 const empty = computed(() => devices.displayCards.length === 0);
 
@@ -69,7 +106,20 @@ function switchErrorText(error: DisplaySwitchError): string {
     <EmptyState v-if="empty" kind="devices" />
 
     <template v-else>
-      <h2 class="section-title list-title">{{ t("devices.hero.hardware") }}</h2>
+      <div class="list-header">
+        <h2 class="section-title list-title">{{ t("devices.hero.hardware") }}</h2>
+        <div v-if="hasWirelessDevices" class="bind-lock-control">
+          <component :is="config.config.wireless_bind_locked ? Lock : Unlock" :size="15" />
+          <span id="bind-lock-label">{{ t("devices.wireless.lockBound") }}</span>
+          <n-switch
+            aria-labelledby="bind-lock-label"
+            size="small"
+            :loading="lockBusy"
+            :value="config.config.wireless_bind_locked"
+            @update:value="onToggleBindLock"
+          />
+        </div>
+      </div>
       <div class="device-list">
         <DeviceCard
           v-for="d in devices.displayCards"
@@ -155,8 +205,26 @@ function switchErrorText(error: DisplaySwitchError): string {
 .tone-cool { background: var(--temp-cool); }
 .tone-warm { background: var(--temp-warm); }
 .tone-hot { background: var(--temp-hot); }
-.list-title {
+.list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
   margin: var(--space-4) 0 0;
+}
+.list-title {
+  margin: 0;
+}
+.bind-lock-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
 }
 .device-list {
   display: grid;

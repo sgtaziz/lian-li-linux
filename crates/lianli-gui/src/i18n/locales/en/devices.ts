@@ -107,5 +107,14 @@ export default {
   wireless: {
     operationFailed: "Wireless operation failed",
     operationPending: "Wireless operation is still pending. Refresh the device list to check its state.",
+    lockBound: "Lock binding",
+    lockTitle: "Lock wireless binding?",
+    unlockTitle: "Unlock wireless binding?",
+    lockContent: "Wireless devices can't be bound or unbound until you unlock binding. Devices bound to this dongle can still be rebound.",
+    unlockContent: "Wireless devices can be bound and unbound again.",
+    lockConfirm: "Lock",
+    unlockConfirm: "Unlock",
+    lockedToast: "Wireless binding locked",
+    unlockedToast: "Wireless binding unlocked",
   },
 };

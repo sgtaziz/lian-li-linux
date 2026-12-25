@@ -214,6 +214,7 @@ const messages: typeof en = {
     invalidDeviceId: "formato de device_id no válido",
     queueDisconnected: "la cola de comandos inalámbricos está desconectada",
     noDevice: "no se encontró ningún dispositivo inalámbrico",
+    bindingLocked: "La vinculación inalámbrica está bloqueada. Desbloquéala para vincular o desvincular dispositivos.",
   },
 };
 
