@@ -95,12 +95,16 @@ impl ServiceManager {
             return;
         }
 
-        let family = self
+        let inventory = self
             .registry
             .cached_usb_devices
             .iter()
             .find(|device| device.device_id == device_id)
-            .map(|device| device.family);
+            .map(|device| (device.family, device.pid));
+        let shared_transport = target_idx
+            .is_none()
+            .then(|| self.registry.usb_backends.get(device_id).cloned())
+            .flatten();
         let (submit, receive) = std::sync::mpsc::sync_channel::<Option<ActiveTarget>>(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
@@ -126,8 +130,14 @@ impl ServiceManager {
                     if let LcdBackend::WinUsb(lcd) = &mut target.lcd {
                         lcd.switch_to_desktop_mode()?;
                     }
+                } else if let Some(transport) = shared_transport {
+                    let (_, pid) =
+                        inventory.context("Selected LCD is not in the device inventory")?;
+                    let mut lcd = WinUsbLcdDevice::from_shared_transport(transport, pid)?;
+                    lcd.switch_to_desktop_mode()?;
                 } else {
-                    let family = family.context("Selected LCD is not in the device inventory")?;
+                    let (family, _) =
+                        inventory.context("Selected LCD is not in the device inventory")?;
                     let selected = lianli_devices::detect::enumerate_devices()?
                         .into_iter()
                         .find(|device| device.family == family && device.device_id() == identity)
