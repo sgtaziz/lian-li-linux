@@ -2,7 +2,7 @@ use super::ServiceManager;
 use crate::persistence;
 use lianli_devices::detect::DetectedDevice;
 use lianli_shared::config::AppConfig;
-use lianli_shared::device_id::DeviceFamily;
+use lianli_shared::device_id::{panel_key, DeviceFamily};
 use std::collections::{HashMap, HashSet};
 
 struct Identity {
@@ -172,9 +172,140 @@ fn migrate(config: &mut AppConfig, devices: &[Identity]) -> (bool, Vec<String>) 
             }
         }
     }
+    changed |= relocate(config, devices);
     warnings.sort();
     warnings.dedup();
     (changed, warnings)
+}
+
+fn port_identity(id: &str) -> Option<&str> {
+    let topology = id.strip_prefix("hid:")?;
+    let end = topology
+        .match_indices(':')
+        .nth(2)
+        .map_or(topology.len(), |(index, _)| index);
+    let base = &id[..4 + end];
+    panel_key(base).is_some().then_some(base)
+}
+
+fn vid_pid(base: &str) -> &str {
+    &base[4..13]
+}
+
+fn config_ids(config: &AppConfig) -> Vec<&str> {
+    let mut ids: Vec<&str> = config.aio.keys().map(String::as_str).collect();
+    ids.extend(config.ene6k77.keys().map(String::as_str));
+    ids.extend(config.lcds.iter().filter_map(|lcd| lcd.serial.as_deref()));
+    if let Some(fans) = &config.fans {
+        ids.extend(fans.speeds.iter().filter_map(|g| g.device_id.as_deref()));
+    }
+    if let Some(rgb) = &config.rgb {
+        ids.extend(rgb.devices.iter().map(|d| d.device_id.as_str()));
+        if let Some(merge) = &rgb.merge_lighting {
+            ids.extend(merge.device_order.iter().map(String::as_str));
+            ids.extend(merge.disabled_devices.iter().map(String::as_str));
+        }
+    }
+    ids
+}
+
+// A port identity moves only when one stale entry and one unconfigured device share its VID:PID.
+fn relocations(config: &AppConfig, devices: &[Identity]) -> HashMap<String, String> {
+    let referenced: HashSet<&str> = config_ids(config)
+        .into_iter()
+        .filter_map(port_identity)
+        .collect();
+    let occupied: HashSet<String> = devices
+        .iter()
+        .filter_map(|d| panel_key(&d.current))
+        .collect();
+    let unconfigured: Vec<&str> = devices
+        .iter()
+        .filter_map(|d| port_identity(&d.current))
+        .filter(|id| !referenced.contains(id))
+        .collect();
+    let mut moves = HashMap::new();
+    for current in &unconfigured {
+        let model = vid_pid(current);
+        if unconfigured
+            .iter()
+            .filter(|id| vid_pid(id) == model)
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let mut stale = referenced.iter().filter(|id| {
+            vid_pid(id) == model && panel_key(id).is_some_and(|port| !occupied.contains(&port))
+        });
+        if let (Some(old), None) = (stale.next(), stale.next()) {
+            moves.insert(old.to_string(), current.to_string());
+        }
+    }
+    moves
+}
+
+fn rekey(id: &mut String, moves: &HashMap<String, String>) -> bool {
+    let Some((base, new)) = port_identity(id).and_then(|base| Some((base.len(), moves.get(base)?)))
+    else {
+        return false;
+    };
+    *id = format!("{new}{}", &id[base..]);
+    true
+}
+
+fn rekey_map<V>(map: &mut HashMap<String, V>, moves: &HashMap<String, String>) {
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for key in keys {
+        let mut new = key.clone();
+        if rekey(&mut new, moves) {
+            let value = map.remove(&key).unwrap();
+            map.insert(new, value);
+        }
+    }
+}
+
+fn relocate(config: &mut AppConfig, devices: &[Identity]) -> bool {
+    let moves = relocations(config, devices);
+    if moves.is_empty() {
+        return false;
+    }
+    for (old, new) in &moves {
+        tracing::info!("Moving saved settings for {old} to {new} after a USB port change");
+    }
+    rekey_map(&mut config.aio, &moves);
+    rekey_map(&mut config.ene6k77, &moves);
+    for serial in config.lcds.iter_mut().filter_map(|lcd| lcd.serial.as_mut()) {
+        rekey(serial, &moves);
+    }
+    if let Some(fans) = &mut config.fans {
+        for id in fans.speeds.iter_mut().filter_map(|g| g.device_id.as_mut()) {
+            rekey(id, &moves);
+        }
+    }
+    if let Some(rgb) = &mut config.rgb {
+        for device in &mut rgb.devices {
+            rekey(&mut device.device_id, &moves);
+        }
+        if let Some(merge) = &mut rgb.merge_lighting {
+            for id in merge
+                .device_order
+                .iter_mut()
+                .chain(merge.disabled_devices.iter_mut())
+            {
+                rekey(id, &moves);
+            }
+        }
+    }
+    for (old, new) in &moves {
+        let (Some(old), Some(new)) = (panel_key(old), panel_key(new)) else {
+            continue;
+        };
+        if config.h264_disabled.remove(&old) {
+            config.h264_disabled.insert(new);
+        }
+    }
+    true
 }
 
 fn legacy_controls_exist(config: &AppConfig, old: &str) -> bool {
@@ -508,5 +639,98 @@ mod tests {
         assert!(!changed);
         assert!(!warnings.is_empty());
         assert_eq!(serde_json::to_value(config).unwrap(), before);
+    }
+
+    fn attached(family: DeviceFamily, id: &str, serial: Option<&str>) -> Identity {
+        Identity {
+            family,
+            pid: u16::from_str_radix(&id[9..13], 16).unwrap(),
+            old: serial.map_or_else(|| id.to_string(), |serial| format!("hid:{serial}")),
+            current: id.into(),
+            serial: serial.map(Into::into),
+        }
+    }
+
+    fn ring(port: &str) -> Identity {
+        attached(
+            DeviceFamily::UniversalScreenLighting,
+            &format!("hid:0416:8050:{port}"),
+            None,
+        )
+    }
+
+    fn screen(port: &str) -> Identity {
+        attached(
+            DeviceFamily::UniversalScreen,
+            &format!("hid:1cbe:a088:{port}"),
+            Some("4d33a9cab0968201"),
+        )
+    }
+
+    fn moved_screen_config() -> AppConfig {
+        let mut config: AppConfig = serde_json::from_value(serde_json::json!({
+            "lcds": [{"serial": "hid:1cbe:a088:8-3.2", "type": "color", "rgb": [1, 2, 3], "brightness": 42}],
+            "h264_disabled": ["usb:8-3.2"],
+            "rgb": {"devices": [{"device_id": "hid:0416:8050:8-3.3", "mb_rgb_sync": true, "zones": []}]}
+        }))
+        .unwrap();
+        config.rgb.as_mut().unwrap().merge_lighting = Some(MergeLightingConfig {
+            device_order: vec!["hid:0416:8050:8-3.3".into()],
+            ..Default::default()
+        });
+        config
+    }
+
+    #[test]
+    fn settings_follow_a_screen_and_ring_moved_to_another_port() {
+        let mut config = moved_screen_config();
+        let devices = [screen("8-2.2"), ring("8-2.3")];
+        assert_eq!(migrate(&mut config, &devices), (true, vec![]));
+        let rgb = config.rgb.as_ref().unwrap();
+        assert_eq!(rgb.devices[0].device_id, "hid:0416:8050:8-2.3");
+        assert!(rgb.devices[0].mb_rgb_sync);
+        assert_eq!(
+            rgb.merge_lighting.as_ref().unwrap().device_order,
+            ["hid:0416:8050:8-2.3"]
+        );
+        assert_eq!(
+            config.lcds[0].serial.as_deref(),
+            Some("hid:1cbe:a088:8-2.2")
+        );
+        assert_eq!(config.lcds[0].brightness(), 42);
+        assert_eq!(
+            config.h264_disabled.iter().collect::<Vec<_>>(),
+            ["usb:8-2.2"]
+        );
+        assert_eq!(migrate(&mut config, &devices), (false, vec![]));
+    }
+
+    #[test]
+    fn port_moves_are_skipped_when_the_owner_is_ambiguous_or_present() {
+        let cases: [&[Identity]; 4] = [
+            &[ring("8-2.3"), ring("8-4.3")],
+            &[ring("8-3.3"), ring("8-2.3")],
+            &[
+                attached(DeviceFamily::UniversalScreen, "hid:1a86:ad88:8-3.2", None),
+                screen("8-2.2"),
+            ],
+            &[],
+        ];
+        for devices in cases {
+            let mut config = moved_screen_config();
+            let before = serde_json::to_value(&config).unwrap();
+            assert_eq!(migrate(&mut config, devices), (false, vec![]));
+            assert_eq!(serde_json::to_value(&config).unwrap(), before);
+        }
+        let mut config = moved_screen_config();
+        config.rgb.as_mut().unwrap().devices.push(
+            serde_json::from_value(
+                serde_json::json!({"device_id": "hid:0416:8050:8-4.3:group1", "zones": []}),
+            )
+            .unwrap(),
+        );
+        let before = serde_json::to_value(&config).unwrap();
+        migrate(&mut config, &[ring("8-2.3")]);
+        assert_eq!(serde_json::to_value(&config).unwrap(), before);
     }
 }

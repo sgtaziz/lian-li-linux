@@ -56,9 +56,11 @@ If multiple devices could own old settings, Installation Health reports the
 ambiguity; configure each device using its USB port identity. Settings already
 saved under a physical identity take precedence over legacy settings.
 
-Keep wired devices connected to the same USB ports to retain those identities.
-Changing ports or hubs can require selecting the device again. An unavailable
-display is not automatically replaced with another connected display.
+When a wired device moves to another USB port or hub, its settings follow it if
+exactly one disconnected identity and exactly one connected device without
+settings share its vendor and product ID. Otherwise, select the device again;
+the old settings remain saved. An unavailable display is not otherwise replaced
+with another connected display.
 
 ## GUI is offline
 
