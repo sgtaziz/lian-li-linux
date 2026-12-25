@@ -56,7 +56,7 @@ pub(crate) fn persist_and_notify(
     use tracing::info;
     match write_config(&state.config_path, &config) {
         Ok(()) => {
-            state.config = Some(config);
+            state.store_ipc_config(config);
             let _ = tx.send(DaemonEvent::IpcUpdate);
             info!("{label}: config persisted, notified daemon");
             IpcResponse::ok(serde_json::json!(null))

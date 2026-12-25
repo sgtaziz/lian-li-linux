@@ -355,6 +355,7 @@ impl ServiceManager {
                     .wired_identity_save_error(Some(&format!("{error:#}"))),
             }
             self.config = Some(config.clone());
+            self.config_revision = state.config_revision;
             state.config = Some(config);
         }
         state.state_health.wired_identity_warnings(&warnings);

@@ -44,6 +44,7 @@ pub struct DaemonState {
     pub(crate) screen_jobs: Arc<super::screen_motor::ScreenJobs>,
     pub write_gate: Arc<lianli_control::write_gate::ServiceWriteGate>,
     pub config: Option<AppConfig>,
+    pub(crate) config_revision: u64,
     pub runtime_hid_backend: Option<lianli_shared::config::HidBackend>,
     pub state_health: crate::state_health::StateHealth,
     pub config_path: PathBuf,
@@ -134,6 +135,7 @@ impl DaemonState {
                 capabilities: build.capabilities,
             },
             config: None,
+            config_revision: 0,
             runtime_hid_backend: None,
             state_health: Default::default(),
             write_gate: Arc::new(lianli_control::write_gate::ServiceWriteGate::new(
@@ -159,6 +161,24 @@ impl DaemonState {
             pixel_clean_states: Vec::new(),
             pixel_clean_preparation: None,
         }
+    }
+
+    pub(crate) fn store_ipc_config(&mut self, config: AppConfig) {
+        self.config = Some(config);
+        self.config_revision = self.config_revision.wrapping_add(1);
+    }
+
+    /// Refuses a service copy taken before the latest IPC write, whose reload is still queued.
+    pub(crate) fn publish_service_config(
+        &mut self,
+        config: Option<AppConfig>,
+        revision: u64,
+    ) -> bool {
+        if self.config_revision != revision {
+            return false;
+        }
+        self.config = config;
+        true
     }
 
     pub fn templates_path(&self) -> PathBuf {

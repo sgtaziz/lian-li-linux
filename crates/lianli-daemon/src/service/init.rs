@@ -192,10 +192,12 @@ impl ServiceManager {
                 warn!("Failed to persist AIO config additions: {e}");
             } else {
                 self.config = Some(cfg.clone());
+                self.config_revision = ipc_state.config_revision;
                 ipc_state.config = Some(cfg);
             }
         } else {
             self.config = Some(cfg);
+            self.config_revision = ipc_state.config_revision;
         }
     }
 
@@ -745,6 +747,7 @@ impl ServiceManager {
             });
             if result.is_ok() {
                 self.config = Some(cfg.clone());
+                self.config_revision = ipc_state.config_revision;
                 ipc_state.config = Some(cfg);
             }
             result
@@ -1063,6 +1066,7 @@ impl ServiceManager {
             }
         }
 
+        let revision = self.ipc.state.lock().config_revision;
         match AppConfig::load(&self.config_path) {
             Ok((cfg, warnings)) => {
                 for w in &warnings {
@@ -1082,7 +1086,11 @@ impl ServiceManager {
                     .set_video_policy(cfg.hardware_video, cfg.default_fps);
                 self.desktop_displays.set_h264_disabled(&cfg.h264_disabled);
                 self.config = Some(cfg);
-                self.ipc.state.lock().config = self.config.clone();
+                self.config_revision = revision;
+                self.ipc
+                    .state
+                    .lock()
+                    .publish_service_config(self.config.clone(), revision);
                 self.ipc
                     .state
                     .lock()

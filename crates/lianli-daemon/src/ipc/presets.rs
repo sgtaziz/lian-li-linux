@@ -204,7 +204,7 @@ fn apply_config_and_leds(
     if let Err(e) = super::write_config(&state.config_path, &app_config) {
         return Err(super::config_write_failed(e));
     }
-    state.config = Some(app_config);
+    state.store_ipc_config(app_config);
 
     let has_led_colors = preset.zones.iter().any(|z| !z.colors.is_empty());
     if has_led_colors {

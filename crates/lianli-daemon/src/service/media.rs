@@ -827,6 +827,7 @@ impl ServiceManager {
                     } else {
                         self.serial_rewrite_backoff = None;
                         self.config = Some(cfg.clone());
+                        self.config_revision = ipc_state.config_revision;
                         ipc_state.config = Some(cfg);
                     }
                 }

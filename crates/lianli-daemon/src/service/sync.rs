@@ -13,8 +13,10 @@ impl ServiceManager {
         if self.startup_image_job.is_some() || self.startup_config_pending {
             return;
         }
-        let mut ipc_state = self.ipc.state.lock();
-        ipc_state.config = self.config.clone();
+        self.ipc
+            .state
+            .lock()
+            .publish_service_config(self.config.clone(), self.config_revision);
     }
 
     /// Refresh the cached USB device list (full bus enumeration).
@@ -717,6 +719,38 @@ fn with_pump_rpm(mut rpms: Vec<u16>, fan_count: u8, pump: Option<u16>) -> Vec<u1
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_service_config_does_not_revert_a_queued_ipc_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = ServiceManager::new(
+            directory.path().join("config.json"),
+            directory.path().join("daemon.sock"),
+            lianli_shared::daemon::DaemonMode::User,
+        )
+        .unwrap();
+        let stale = lianli_shared::config::AppConfig::default();
+        service.config = Some(stale.clone());
+        let newer = lianli_shared::config::AppConfig {
+            default_fps: stale.default_fps + 5.0,
+            ..stale
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::ipc::persist_and_notify(
+            &mut service.ipc.state.lock(),
+            &tx.into(),
+            "test",
+            newer.clone(),
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::service::DaemonEvent::IpcUpdate)
+        ));
+
+        service.sync_ipc_state();
+        let published = service.ipc.state.lock().config.clone().unwrap();
+        assert_eq!(published.default_fps, newer.default_fps);
+    }
 
     #[test]
     fn aio_only_and_aio_lost_curves_reach_the_gui() {
