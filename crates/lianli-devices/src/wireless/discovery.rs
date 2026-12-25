@@ -507,9 +507,7 @@ impl DeviceHealth {
         }
     }
 
-    /// A single record can carry bad type bytes between good ones. Unknown never
-    /// replaces a known layout, so RGB and fan control keep their last valid
-    /// target while the device stays alive.
+    /// Unknown types and zero fan counts never replace a known layout.
     fn merge_identity(&mut self, rec: &DiscoveredDevice, now: Instant) {
         let reported = rec.identity();
         let published = self.published.identity();
@@ -1236,6 +1234,28 @@ mod tests {
 
         merge_into(&controller, std::slice::from_ref(&sl), DEBOUNCE_SIGHTINGS);
         assert_eq!(published().fan_type, WirelessFanType::Slv3Led);
+    }
+
+    #[test]
+    fn zero_fan_count_records_do_not_replace_a_published_layout() {
+        let local = [9; 6];
+        let controller = controller_with_master(local);
+        let mut device = rec([1; 6], local);
+        device.fan_types = [28, 28, 28, 0];
+        device.fan_type = WirelessFanType::Tlv2Led;
+        merge_into(&controller, std::slice::from_ref(&device), 1);
+        let mut empty = device.clone();
+        empty.fan_count = 0;
+        merge_into(
+            &controller,
+            std::slice::from_ref(&empty),
+            DEBOUNCE_SIGHTINGS * 2,
+        );
+        assert_eq!(controller.device_by_mac(&[1; 6]).unwrap().fan_count, 3);
+        let mut two = device.clone();
+        two.fan_count = 2;
+        merge_into(&controller, std::slice::from_ref(&two), DEBOUNCE_SIGHTINGS);
+        assert_eq!(controller.device_by_mac(&[1; 6]).unwrap().fan_count, 2);
     }
 
     #[test]
