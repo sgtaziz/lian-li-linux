@@ -101,6 +101,11 @@ impl ServiceManager {
             .iter()
             .find(|device| device.device_id == device_id)
             .map(|device| device.family);
+        let mut aio_lcd = if target_idx.is_none() {
+            self.registry.aio_lcd_devices.remove(device_id)
+        } else {
+            None
+        };
         let (submit, receive) = std::sync::mpsc::sync_channel::<Option<ActiveTarget>>(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
@@ -126,6 +131,8 @@ impl ServiceManager {
                     if let LcdBackend::WinUsb(lcd) = &mut target.lcd {
                         lcd.switch_to_desktop_mode()?;
                     }
+                } else if let Some(lcd) = aio_lcd.as_mut() {
+                    lcd.switch_to_desktop_mode()?;
                 } else {
                     let family = family.context("Selected LCD is not in the device inventory")?;
                     let selected = lianli_devices::detect::enumerate_devices()?
