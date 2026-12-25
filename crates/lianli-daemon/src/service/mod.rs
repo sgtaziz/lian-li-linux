@@ -1124,28 +1124,20 @@ impl ServiceManager {
                     }
                 }
                 DaemonEvent::BindAll => {
-                    if self.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-                        warn!("Ignoring BindAll while wireless bind lock is active");
-                    } else {
-                        for dev in self.wireless.unbound_devices() {
-                            if let Err(e) = self.wireless.bind_device(&dev.mac) {
-                                warn!("Failed to bind {}: {e}", dev.mac_str());
-                            }
+                    for dev in self.wireless.unbound_devices() {
+                        if let Err(e) = self.wireless.bind_device(&dev.mac) {
+                            warn!("Failed to bind {}: {e}", dev.mac_str());
                         }
-                        self.device_poll();
                     }
+                    self.device_poll();
                 }
                 DaemonEvent::UnbindAll => {
-                    if self.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
-                        warn!("Ignoring UnbindAll while wireless bind lock is active");
-                    } else {
-                        for dev in self.wireless.devices() {
-                            if let Err(e) = self.wireless.unbind_device(&dev.mac) {
-                                warn!("Failed to unbind {}: {e}", dev.mac_str());
-                            }
+                    for dev in self.wireless.devices() {
+                        if let Err(e) = self.wireless.unbind_device(&dev.mac) {
+                            warn!("Failed to unbind {}: {e}", dev.mac_str());
                         }
-                        self.device_poll();
                     }
+                    self.device_poll();
                 }
                 DaemonEvent::SetLcdBrightness {
                     device_id,
