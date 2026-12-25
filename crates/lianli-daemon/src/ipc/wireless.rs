@@ -123,6 +123,9 @@ fn queue_binding(state: &SharedState, tx: EventSender, mac: String, bind: bool) 
         return IpcResponse::from_error(&invalid_mac().into());
     }
     let mut state = state.lock();
+    if state.config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
+        return IpcResponse::error("Wireless binding is locked.");
+    }
     let operation_id = match state.wireless_operations.reserve() {
         Ok(id) => id,
         Err(error) => return IpcResponse::from_error(&error),
@@ -170,25 +173,35 @@ pub fn disable_lc217_wifi(tx: EventSender, device_id: String, disable: bool) -> 
     IpcResponse::ok(serde_json::json!({"message": "LC217 wifi toggle queued."}))
 }
 
-pub fn bind_all(tx: EventSender) -> IpcResponse {
+pub fn bind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
+    if state.lock().config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
+        return IpcResponse::error("Wireless binding is locked.");
+    }
     if tx.send(DaemonEvent::BindAll).is_err() {
         return queue_disconnected();
     }
     IpcResponse::ok(serde_json::json!({"message": "Bind all queued."}))
 }
 
-pub fn unbind_all(tx: EventSender) -> IpcResponse {
+pub fn unbind_all(state: &SharedState, tx: EventSender) -> IpcResponse {
+    if state.lock().config.as_ref().is_some_and(|c| c.wireless_bind_locked) {
+        return IpcResponse::error("Wireless binding is locked.");
+    }
     if tx.send(DaemonEvent::UnbindAll).is_err() {
         return queue_disconnected();
     }
     IpcResponse::ok(serde_json::json!({"message": "Unbind all queued."}))
 }
 
-pub fn set_bind_lock(state: &std::sync::Arc<parking_lot::Mutex<super::DaemonState>>, tx: EventSender, locked: bool) -> IpcResponse {
+pub fn set_bind_lock(state: &SharedState, tx: EventSender, locked: bool) -> IpcResponse {
+    let mut state = state.lock();
+    if state.config.is_none() {
+        return super::no_config_loaded();
+    }
     if tx.send(DaemonEvent::SetWirelessBindLock { locked }).is_err() {
         return queue_disconnected();
     }
-    if let Some(cfg) = state.lock().config.as_mut() {
+    if let Some(cfg) = state.config.as_mut() {
         cfg.wireless_bind_locked = locked;
     }
     IpcResponse::ok(serde_json::json!({ "wireless_bind_locked": locked }))

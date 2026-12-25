@@ -505,8 +505,8 @@ fn handle_request(
         IpcRequest::DisableLc217Wifi { device_id, disable } => {
             super::wireless::disable_lc217_wifi(tx, device_id, disable)
         }
-        IpcRequest::BindAllWireless => super::wireless::bind_all(tx),
-        IpcRequest::UnbindAllWireless => super::wireless::unbind_all(tx),
+        IpcRequest::BindAllWireless => super::wireless::bind_all(state, tx),
+        IpcRequest::UnbindAllWireless => super::wireless::unbind_all(state, tx),
         IpcRequest::SetWirelessBindLock { locked } => super::wireless::set_bind_lock(state, tx, locked),
         IpcRequest::GetChannel => super::wireless::get_channel(state),
         IpcRequest::SetMergeLightingConfig { config } => {

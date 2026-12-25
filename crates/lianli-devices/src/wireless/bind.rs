@@ -30,13 +30,12 @@ impl WirelessController {
         rf_data[2..8].copy_from_slice(&[0xFF; 6]);
         rf_data[8..14].copy_from_slice(&master_mac);
         rf_data[14] = 0xFF;
-        self.tx_recover(|handle| {
-            for attempt in 0..3 {
-                if attempt > 0 { thread::sleep(Duration::from_millis(200)); }
-                self.send_rf_packet_addressed(handle, master_ch, 0xFF, &rf_data)?;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(200));
             }
-            Ok(())
-        })?;
+            self.tx_recover(|handle| self.send_rf_packet_addressed(handle, master_ch, 0xFF, &rf_data))?;
+        }
         info!("Broadcast wireless bind lock on ch={}", master_ch);
         Ok(())
     }

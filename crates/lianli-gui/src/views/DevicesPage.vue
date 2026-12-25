@@ -23,10 +23,10 @@ const hasWirelessDevices = computed(() => devices.displayCards.some((d) => d.dev
 async function onToggleBindLock(nextLocked: boolean) {
   const confirmed = await new Promise<boolean>((resolve) => {
     dialog.warning({
-      title: nextLocked ? "Lock Bound Wireless Devices?" : "Unlock Bound Wireless Devices?",
-      content: nextLocked ? "This broadcasts a hardware bind lock to all bound wireless devices and disables bind/unbind changes until unlocked." : "This unlocks wireless binding controls so devices can be bound or unbound again.",
-      positiveText: nextLocked ? "Lock Bound" : "Unlock",
-      negativeText: "Cancel",
+      title: t(nextLocked ? "devices.wireless.lockTitle" : "devices.wireless.unlockTitle"),
+      content: t(nextLocked ? "devices.wireless.lockContent" : "devices.wireless.unlockContent"),
+      positiveText: t(nextLocked ? "devices.wireless.lockConfirm" : "devices.wireless.unlockConfirm"),
+      negativeText: t("common.cancel"),
       onPositiveClick: () => resolve(true),
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),
@@ -38,7 +38,7 @@ async function onToggleBindLock(nextLocked: boolean) {
   try {
     await ipc.request("SetWirelessBindLock", { locked: nextLocked });
     config.config.wireless_bind_locked = nextLocked;
-    message.success(nextLocked ? "Wireless devices locked" : "Wireless devices unlocked");
+    message.success(t(nextLocked ? "devices.wireless.lockedToast" : "devices.wireless.unlockedToast"));
   } catch (err) {
     message.error(String(err));
   } finally {
@@ -108,8 +108,8 @@ function switchErrorText(error: DisplaySwitchError): string {
         <h2 class="section-title list-title">{{ t("devices.hero.hardware") }}</h2>
         <div v-if="hasWirelessDevices" class="bind-lock-control">
           <component :is="config.config.wireless_bind_locked ? Lock : Unlock" :size="15" />
-          <span class="bind-lock-label">Lock Bound</span>
-          <n-switch size="small" :loading="lockBusy" :value="config.config.wireless_bind_locked" @update:value="onToggleBindLock" />
+          <span id="bind-lock-label" class="bind-lock-label">{{ t("devices.wireless.lockBound") }}</span>
+          <n-switch aria-labelledby="bind-lock-label" size="small" :loading="lockBusy" :value="config.config.wireless_bind_locked" @update:value="onToggleBindLock" />
         </div>
       </div>
       <div class="device-list">

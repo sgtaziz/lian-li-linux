@@ -1152,10 +1152,19 @@ impl ServiceManager {
                 DaemonEvent::SetWirelessBindLock { locked } => {
                     if let Some(cfg) = self.config.as_mut() {
                         cfg.wireless_bind_locked = locked;
-                        if let Ok(json) = serde_json::to_string_pretty(cfg) {
-                            if let Err(e) = std::fs::write(&self.config_path, json) {
-                                warn!("Failed to save wireless_bind_locked config: {e}");
-                            }
+                    }
+                    let latest_cfg = {
+                        let mut state = self.ipc.state.lock();
+                        if let Some(cfg) = state.config.as_mut() {
+                            cfg.wireless_bind_locked = locked;
+                            Some(cfg.clone())
+                        } else {
+                            self.config.clone()
+                        }
+                    };
+                    if let Some(cfg) = latest_cfg {
+                        if let Err(e) = crate::persistence::write_config(&self.config_path, &cfg) {
+                            warn!("Failed to save wireless_bind_locked config: {e:#}");
                         }
                     }
                     if locked {
