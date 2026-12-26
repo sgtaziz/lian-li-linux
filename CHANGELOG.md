@@ -3,6 +3,22 @@
 Generated from git history by git-cliff (see .github/cliff.toml).
 Regenerate rather than editing by hand.
 
+## v1.4.1 — 2026-12-26
+
+### Features
+- **wireless**: Add a host-side binding lock  ([#335](https://github.com/sgtaziz/lian-li-linux/pull/335))
+
+### Fixes
+- **daemon**: Keep wired device settings when a device changes USB port  (`d1e87c9`)
+- **wireless**: Ignore transient zero fan counts on published devices  ([#334](https://github.com/sgtaziz/lian-li-linux/pull/334))
+- **hydroshift**: Switch an untargeted H2 LCD over its shared transport  ([#336](https://github.com/sgtaziz/lian-li-linux/pull/336))
+- **daemon**: Keep newer IPC config over a stale service republish  (`26a2cef`)
+- **daemon**: Update the in-memory config when restoring a backup  (`9cf1ece`)
+- **lcd**: Drain stale panel replies on open and recovery  (`8d1d5e2`)
+
+### Tests
+- **session**: Use a refusing socket for the stale compositor case  (`693b14a`)
+
 ## v1.4.0 — 2026-12-18
 
 ### Features
