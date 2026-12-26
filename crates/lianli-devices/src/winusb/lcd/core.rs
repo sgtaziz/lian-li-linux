@@ -422,7 +422,12 @@ impl<B: LcdBulk> LcdLink<B> {
             name,
             Instant::now() + Duration::from_secs(10),
             cancelled,
-        )
+        )?;
+        let drained = drain_stale_replies(&*bulk);
+        if drained > 0 {
+            warn!("{name}: drained {drained} stale replies after reopen");
+        }
+        Ok(())
     }
 
     /// Write PushRgbData (or any command the panel goes quiet after) and
@@ -667,6 +672,21 @@ const STREAM_TELEMETRY_RETRY: Duration = Duration::from_millis(330);
 const STREAM_TELEMETRY_SECOND_READ: Duration = Duration::from_millis(200);
 
 const REOPEN_DELAY: Duration = Duration::from_millis(100);
+const STALE_REPLY_WAIT: Duration = Duration::from_millis(500);
+const STALE_REPLY_LIMIT: usize = 8;
+
+// A panel with an unread reply refuses further writes until the host reads it.
+fn drain_stale_replies<B: LcdBulk>(bulk: &B) -> usize {
+    let mut reply = [0u8; 512];
+    let mut drained = 0;
+    while drained < STALE_REPLY_LIMIT {
+        match bulk.read(&mut reply, STALE_REPLY_WAIT) {
+            Ok(n) if n > 0 => drained += 1,
+            _ => break,
+        }
+    }
+    drained
+}
 /// Gap between the wake-preamble commands (StopPlay, StopClock, GetVer).
 const WAKE_STEP: Duration = Duration::from_millis(150);
 /// Reply wait for the wake commands inside a push and recover cycle.
@@ -852,6 +872,10 @@ impl WinUsbLcdCore {
         transport
             .detach_and_configure(name)
             .context("configuring WinUSB LCD")?;
+        let drained = drain_stale_replies(&transport);
+        if drained > 0 {
+            warn!("{name}: drained {drained} stale replies after open");
+        }
 
         info!(
             "{name} opened: {}x{} at bus {bus} addr {address} serial {serial}",
@@ -1325,7 +1349,8 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 self.try_recover(None)
                     .with_context(|| format!("recovering from frame write error: {e}"))?;
                 self.exchange(&packet, "frame ack")
-                    .context("writing LCD frame after recovery")?
+                    .context("writing LCD frame after recovery")
+                    .map_err(tag_interrupted)?
             }
         };
         self.note_write_success();
@@ -1713,12 +1738,14 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
             .as_deref()
             .and_then(buffer_level)
             .or_else(|| self.query_buffer_level())
-            .context("LCD buffer feedback unavailable or truncated; stopping H.264 playback")?;
+            .context("LCD buffer feedback unavailable or truncated; stopping H.264 playback")
+            .map_err(|error| tag_unless_stopped(error, stop))?;
         if level > 3 {
             level = self
                 .wait_buffer(2, Some(stop))?
                 .filter(|level| *level <= 2)
-                .context("LCD buffer did not drain; stopping H.264 playback")?;
+                .context("LCD buffer did not drain; stopping H.264 playback")
+                .map_err(|error| tag_unless_stopped(error, stop))?;
         }
         self.flush_pending_control(Some(level));
         self.flush_overlay(stop)?;
@@ -2038,6 +2065,14 @@ pub fn lost_lcd_handle(error: &anyhow::Error) -> bool {
 /// An unplugged device takes the detach path, and shutdown recreates nothing.
 fn wedges_the_lcd(error: &anyhow::Error) -> bool {
     !lianli_transport::usb::shutting_down() && !device_unplugged(error)
+}
+
+fn tag_unless_stopped(error: anyhow::Error, stop: &AtomicBool) -> anyhow::Error {
+    if stop.load(Ordering::Acquire) {
+        error
+    } else {
+        tag_interrupted(error)
+    }
 }
 
 fn tag_interrupted(error: anyhow::Error) -> anyhow::Error {
@@ -2850,5 +2885,99 @@ mod overlay_interruption_tests {
                 .is_err());
             assert_eq!(core.transport.lock().received(), received);
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_recovery_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct Panel {
+        write_failures: Cell<u32>,
+        replies: RefCell<VecDeque<usize>>,
+    }
+
+    impl LcdBulk for Panel {
+        fn open_device(_: Device<UsbContext>) -> Result<Self, TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn detach_and_configure_with_cancel(
+            &mut self,
+            _: &str,
+            _: impl Fn() -> bool,
+        ) -> Result<(), TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn release(&self) {}
+
+        fn clear_halt(&self, _: u8) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn clear_halts(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn write(&self, data: &[u8], _: Duration) -> Result<usize, TransportError> {
+            Ok(data.len())
+        }
+
+        fn write_full(&self, _: &[u8], _: Duration) -> Result<(), TransportError> {
+            if self.write_failures.get() > 0 {
+                self.write_failures.set(self.write_failures.get() - 1);
+                return Err(rusb::Error::Timeout.into());
+            }
+            Ok(())
+        }
+
+        fn write_full_counted(&self, _: &[u8], _: Duration) -> Result<(), IncompleteWrite> {
+            Ok(())
+        }
+
+        fn read(&self, buf: &mut [u8], _: Duration) -> Result<usize, TransportError> {
+            let length = self
+                .replies
+                .borrow_mut()
+                .pop_front()
+                .ok_or(rusb::Error::Timeout)?;
+            buf[..length].fill(0);
+            Ok(length)
+        }
+
+        fn read_flush(&self) {}
+    }
+
+    fn test_core(panel: Panel) -> WinUsbLcdCore<Panel> {
+        WinUsbLcdCore::from_shared(
+            Arc::new(LcdLink::new(panel, None)),
+            ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            "Test LCD".into(),
+            Duration::from_secs(2),
+            Duration::from_millis(200),
+            false,
+        )
+    }
+
+    #[test]
+    fn stale_reply_drain_consumes_queued_replies_up_to_its_limit() {
+        let panel = Panel::default();
+        panel.replies.borrow_mut().extend([512; 3]);
+        assert_eq!(drain_stale_replies(&panel), 3);
+        assert_eq!(drain_stale_replies(&panel), 0);
+        panel.replies.borrow_mut().extend([512; 20]);
+        assert_eq!(drain_stale_replies(&panel), STALE_REPLY_LIMIT);
+    }
+
+    #[test]
+    fn frame_write_that_fails_after_recovery_schedules_a_recreate() {
+        let panel = Panel::default();
+        panel.write_failures.set(2);
+        let error = test_core(panel).send_frame(&[0; 16]).unwrap_err();
+        assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
     }
 }
