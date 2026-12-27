@@ -15,7 +15,7 @@ import { useLcdStore } from "@/stores/lcd";
 import { useTheme3dStore } from "@/stores/theme3d";
 import { enumerateSensorsAsOptions, decodeOption, sourceKey, sourceToConfig } from "@/stores/sensorOptions";
 import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory, metricLabelKey } from "@/utils/theme3dMetrics";
-import { clampPosition, PANEL_LIMITS, type PanelPosition, type PositionLimits } from "@/utils/theme3dPosition";
+import { clampPosition, type PanelPosition } from "@/utils/theme3dPosition";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
@@ -176,16 +176,13 @@ watch([readoutSettings, () => store.library], async ([settings], _, onCleanup) =
   if (current) readouts.value = rendered;
 }, { immediate: true });
 
-function limitsOf(index: number): PositionLimits {
-  return readouts.value?.[index] ?? PANEL_LIMITS;
-}
-
-// Null when the daemon does not report the theme's own positions.
+// Null until the limits are known, and when the daemon does not report the theme's own positions.
 const positions = computed<PanelPosition[] | null>(() => {
   const slots = summary.value?.slots ?? [];
   const shown = slots.flatMap((slot, index) => {
     const position = props.entry.theme3d?.slots[index]?.position ?? slot.position;
-    return position ? [clampPosition(position, limitsOf(index))] : [];
+    const limits = readouts.value?.[index];
+    return position && limits ? [clampPosition(position, limits)] : [];
   });
   return shown.length > 0 && shown.length === slots.length ? shown : null;
 });
@@ -196,8 +193,10 @@ function setPosition(index: number, position: PanelPosition | null) {
 }
 
 function onMove(index: number, position: PanelPosition) {
+  const limits = readouts.value?.[index];
+  if (!limits) return;
   selectedSlot.value = index;
-  setPosition(index, clampPosition(position, limitsOf(index)));
+  setPosition(index, clampPosition(position, limits));
 }
 
 function onAxis(index: number, axis: 0 | 1, value: number) {
@@ -216,7 +215,7 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
       {{ t("lcd.theme3d.missingTheme", { theme: selectedTheme }) }}
     </n-alert>
     <Theme3dPosition
-      v-if="summary && positions"
+      v-if="summary && positions && readouts"
       :preview="summary.preview_jpeg_base64"
       :positions="positions"
       :readouts="readouts"
@@ -268,7 +267,7 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
             {{ t("lcd.theme3d.barMaxReset") }}
           </n-button>
         </div>
-        <div v-if="positions" class="field">
+        <div v-if="positions && readouts" class="field">
           <div class="axes">
             <div class="field">
               <label class="muted">{{ t("lcd.theme3d.horizontal") }}</label>
@@ -276,8 +275,8 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
                 :model-value="positions[index][0]"
                 :label="t('lcd.theme3d.horizontal')"
                 unit="px"
-                :min="limitsOf(index).min[0]"
-                :max="limitsOf(index).max[0]"
+                :min="readouts[index].min[0]"
+                :max="readouts[index].max[0]"
                 @update:model-value="(v) => onAxis(index, 0, v)"
               />
             </div>
@@ -287,8 +286,8 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
                 :model-value="positions[index][1]"
                 :label="t('lcd.theme3d.vertical')"
                 unit="px"
-                :min="limitsOf(index).min[1]"
-                :max="limitsOf(index).max[1]"
+                :min="readouts[index].min[1]"
+                :max="readouts[index].max[1]"
                 @update:model-value="(v) => onAxis(index, 1, v)"
               />
             </div>

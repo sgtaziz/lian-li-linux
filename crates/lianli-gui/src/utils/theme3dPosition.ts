@@ -5,11 +5,7 @@ export type PanelPosition = [number, number];
 
 export const PANEL_SIZE: PanelPosition = [2288, 1080];
 
-export type PositionLimits = Pick<Theme3dReadout, "min" | "max">;
-
-export const PANEL_LIMITS: PositionLimits = { min: [0, 0], max: [PANEL_SIZE[0] - 1, PANEL_SIZE[1] - 1] };
-
-export function clampPosition(position: PanelPosition, { min, max }: PositionLimits): PanelPosition {
+export function clampPosition(position: PanelPosition, { min, max }: Pick<Theme3dReadout, "min" | "max">): PanelPosition {
   const clamp = (axis: 0 | 1) => Math.min(max[axis], Math.max(min[axis], Math.round(position[axis])));
   return [clamp(0), clamp(1)];
 }

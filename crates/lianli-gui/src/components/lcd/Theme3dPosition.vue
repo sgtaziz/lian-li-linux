@@ -7,7 +7,7 @@ import { BEND_EDGES, PANEL_SIZE, type PanelPosition } from "@/utils/theme3dPosit
 const props = defineProps<{
   preview: string;
   positions: PanelPosition[];
-  readouts: Theme3dReadout[] | null;
+  readouts: Theme3dReadout[];
   selected: number;
 }>();
 const emit = defineEmits<{ select: [index: number]; move: [index: number, position: PanelPosition] }>();
@@ -41,11 +41,8 @@ function onStageClick(event: MouseEvent) {
 
 function placeSelected(event: MouseEvent) {
   const [x, y] = panelPoint(event);
-  const readout = props.readouts?.[props.selected];
-  const offset = readout
-    ? [readout.anchor[0] - readout.size[0] / 2, readout.anchor[1] - readout.size[1] / 2]
-    : [0, 0];
-  emit("move", props.selected, [x + offset[0], y + offset[1]]);
+  const { anchor, size } = props.readouts[props.selected];
+  emit("move", props.selected, [x + anchor[0] - size[0] / 2, y + anchor[1] - size[1] / 2]);
 }
 
 function onPointerDown(event: PointerEvent, index: number) {
@@ -60,7 +57,8 @@ function onPointerMove(event: PointerEvent) {
   if (!current || current.pointer !== event.pointerId) return;
   const [x, y] = panelPoint(event);
   const next: PanelPosition = [current.start[0] + x - current.from[0], current.start[1] + y - current.from[1]];
-  if (next[0] === current.start[0] && next[1] === current.start[1]) return;
+  const shown = props.positions[current.index];
+  if (next[0] === shown[0] && next[1] === shown[1]) return;
   emit("move", current.index, next);
 }
 
@@ -82,8 +80,7 @@ function percent(value: number, axis: 0 | 1): string {
 
 function placement(index: number) {
   const [x, y] = props.positions[index];
-  const readout = props.readouts?.[index];
-  if (!readout) return { left: percent(x, 0), top: percent(y, 1) };
+  const readout = props.readouts[index];
   return {
     left: percent(x - readout.anchor[0], 0),
     top: percent(y - readout.anchor[1], 1),
@@ -115,7 +112,6 @@ function placement(index: number) {
         type="button"
         class="handle"
         :class="{
-          marker: !readouts?.[index],
           active: positions.length > 1 && index === selected,
           dragging: drag?.index === index,
         }"
@@ -131,12 +127,10 @@ function placement(index: number) {
         @keydown="onKeydown($event, index)"
       >
         <img
-          v-if="readouts?.[index]"
           :src="`data:image/png;base64,${readouts[index].image_png_base64}`"
           alt=""
           draggable="false"
         />
-        <template v-else>{{ index + 1 }}</template>
       </button>
     </div>
     <p class="muted hint">{{ t("lcd.theme3d.positionHint") }}</p>
@@ -196,21 +190,6 @@ function placement(index: number) {
 }
 .handle.dragging {
   cursor: grabbing;
-}
-.marker {
-  width: 24px;
-  height: 24px;
-  transform: translate(-50%, -50%);
-  border: 2px solid #fff;
-  border-radius: 50%;
-  background: rgb(0 0 0 / 65%);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-}
-.marker.active {
-  background: var(--md-primary);
-  color: var(--md-on-primary);
 }
 .hint {
   margin: 0;

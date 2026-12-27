@@ -157,15 +157,21 @@ impl DigitSprites {
         })
     }
 
+    /// Room for short and long values, which are drawn with different digit sets.
     fn widest_value_size(&self, unit: Theme3dUnit) -> (u32, u32) {
-        let digits = match unit {
-            Theme3dUnit::Rpm => "8888",
+        let longest = match unit {
+            Theme3dUnit::Rpm => "88888",
             Theme3dUnit::Speed => "888888",
             _ => "888",
         };
-        self.glyph(digit_set_for(digits), '8')
-            .map_or((0, 0), |glyph| {
-                (glyph.width(), glyph.height() * digits.len() as u32)
+        ["888", longest]
+            .iter()
+            .filter_map(|digits| {
+                let glyph = self.glyph(digit_set_for(digits), '8')?;
+                Some((glyph.width(), glyph.height() * digits.len() as u32))
+            })
+            .fold((0, 0), |room, size| {
+                (room.0.max(size.0), room.1.max(size.1))
             })
     }
 
@@ -585,6 +591,7 @@ fn sample_value(unit: Theme3dUnit) -> f32 {
 }
 
 /// Draws each readout with a sample value, turned upright for the landscape view.
+/// They are drawn mid-panel, where no edge can cut them off.
 pub fn render_readouts(
     theme_json: &Path,
     settings: &Theme3dSettings,
@@ -605,11 +612,14 @@ pub fn render_readouts(
         .iter()
         .enumerate()
         .map(|(index, layout)| {
-            let config = settings.slots.get(index).map(|config| Theme3dSlotConfig {
-                position: None,
-                ..config.clone()
-            });
-            let slot = Slot::load(&manifest, layout, config.as_ref(), &sprites, Some(&digits))?;
+            let config = Theme3dSlotConfig {
+                position: Some(panel_to_landscape([
+                    CANVAS_WIDTH as i32 / 2,
+                    CANVAS_HEIGHT as i32 / 2,
+                ])),
+                ..settings.slots.get(index).cloned().unwrap_or_default()
+            };
+            let slot = Slot::load(&manifest, layout, Some(&config), &sprites, Some(&digits))?;
             canvas.fill(0);
             slot.draw(&mut canvas, Some(sample_value(slot.unit)), &digits);
             slot.readout_image(&canvas)
@@ -1719,17 +1729,18 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_value_of_each_unit_stays_on_the_panel() {
+    fn short_and_long_values_stay_on_the_panel() {
         let glyphs = |width, height| {
             vec![RgbaImage::from_pixel(width, height, Rgba([255; 4])); DIGIT_GLYPHS.len()]
         };
         let digits = DigitSprites {
-            three: glyphs(60, 70),
+            three: glyphs(200, 70),
             four: glyphs(50, 60),
         };
         for (unit, value, text) in [
             (Theme3dUnit::Celsius, 100.0, "100"),
-            (Theme3dUnit::Rpm, 2888.0, "2888"),
+            (Theme3dUnit::Rpm, 950.0, "950"),
+            (Theme3dUnit::Rpm, 12000.0, "12000"),
             (Theme3dUnit::Speed, 200.0, "195313"),
         ] {
             let shown = format_value(unit, value).unwrap();
@@ -1740,14 +1751,19 @@ mod tests {
                 (24, 20),
                 digits.widest_value_size(unit),
             );
-            let drawn_at = |x| {
-                let layout = move_layout(&movable_layout(), [x, 500], range);
+            let drawn_at = |position| {
+                let layout = move_layout(&movable_layout(), position, range);
                 let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
                 digits.draw(&mut canvas, &shown, layout.value_center);
                 canvas.pixels().filter(|pixel| pixel[3] > 0).count()
             };
-            assert_eq!(drawn_at(i32::MIN), drawn_at(1144), "{shown} at the left");
-            assert_eq!(drawn_at(i32::MAX), drawn_at(1144), "{shown} at the right");
+            for corner in [[i32::MIN; 2], [i32::MAX; 2]] {
+                assert_eq!(
+                    drawn_at(corner),
+                    drawn_at([1144, 500]),
+                    "{shown} at {corner:?}"
+                );
+            }
         }
     }
 
@@ -1791,6 +1807,20 @@ mod tests {
         };
         let shown = image::load_from_memory(&readout.png).unwrap().to_rgba8();
         assert_eq!([shown.width(), shown.height()], readout.size);
+
+        for part in ["label_center", "value_center", "unit_center"] {
+            let across = &mut manifest["slots"][0][part][0];
+            *across = (across.as_i64().unwrap() + 80).into();
+        }
+        manifest["slots"][0]["bar"]["rect"][0] = 860.into();
+        let overhanging = dir.path().join("overhanging.json");
+        std::fs::write(&overhanging, manifest.to_string()).unwrap();
+        let unset = Theme3dSettings {
+            theme: "t".into(),
+            slots: Vec::new(),
+        };
+        let whole = render_readouts(&overhanging, &unset).unwrap();
+        assert!(whole[0].png == readout.png, "cut off at the panel edge");
 
         for position in [readout.min, readout.max, [342, 88]] {
             let asset =
