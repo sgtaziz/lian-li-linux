@@ -281,6 +281,7 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
                 unit="px"
                 :min="readouts[index].min[0]"
                 :max="readouts[index].max[0]"
+                :disabled="refreshingLimits"
                 @update:model-value="(v) => onAxis(index, 0, v)"
               />
             </div>
@@ -292,6 +293,7 @@ function onAxis(index: number, axis: 0 | 1, value: number) {
                 unit="px"
                 :min="readouts[index].min[1]"
                 :max="readouts[index].max[1]"
+                :disabled="refreshingLimits"
                 @update:model-value="(v) => onAxis(index, 1, v)"
               />
             </div>
