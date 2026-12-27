@@ -36,8 +36,8 @@ const messages: typeof en = {
     sensorMissingNoAutomaticHint: "所选传感器在本机上不可用。请选择其他传感器。",
     barMaxReset: "恢复默认",
     barMax: "进度条最大值",
-    horizontal: "水平位置",
-    vertical: "垂直位置",
+    horizontal: "水平",
+    vertical: "垂直",
     positionReset: "重置位置",
     positionHint: "拖动数值即可移动，也可以先选中数值，再点击要放置的位置。数值会始终保持在屏幕范围内。虚线表示曲面的起点和终点。",
     metrics: {
