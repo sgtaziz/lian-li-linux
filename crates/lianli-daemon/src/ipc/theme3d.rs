@@ -1,8 +1,9 @@
 use super::{EventSender, SharedState};
 use lianli_shared::ipc::IpcResponse;
 use lianli_shared::theme3d::{
-    library_folder, list_themes, Theme3dImportStatus, Theme3dLibrary, Theme3dManifest,
-    Theme3dSlotSummary, Theme3dSummary,
+    library_folder, list_themes, panel_to_landscape, resolve_manifest, Theme3dImportStatus,
+    Theme3dLibrary, Theme3dManifest, Theme3dReadout, Theme3dSettings, Theme3dSlotSummary,
+    Theme3dSummary,
 };
 use lianli_shared::ui_message::UiMessage;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,30 @@ pub fn list(library: &Path, can_import: bool) -> IpcResponse {
         folder: library.to_path_buf(),
         themes,
     })
+}
+
+pub fn readouts(library: &Path, settings: &Theme3dSettings) -> IpcResponse {
+    let rendered = resolve_manifest(library, settings).and_then(|theme_json| {
+        Ok(lianli_media::theme3d::render_readouts(
+            &theme_json,
+            settings,
+        )?)
+    });
+    match rendered {
+        Ok(readouts) => IpcResponse::ok(
+            readouts
+                .into_iter()
+                .map(|readout| Theme3dReadout {
+                    image_png_base64: super::server::base64_encode(&readout.png),
+                    size: readout.size,
+                    anchor: readout.anchor,
+                    min: readout.min,
+                    max: readout.max,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Err(error) => IpcResponse::error(format!("{error:#}")),
+    }
 }
 
 pub fn owner_only() -> IpcResponse {
@@ -140,6 +165,7 @@ fn summarize(folder: PathBuf, manifest: Theme3dManifest) -> Theme3dSummary {
             .map(|slot| Theme3dSlotSummary {
                 metric: slot.metric.clone(),
                 has_bar: slot.bar.is_some(),
+                position: Some(panel_to_landscape(slot.label_center)),
             })
             .collect(),
         preview_jpeg_base64,

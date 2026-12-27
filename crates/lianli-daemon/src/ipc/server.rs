@@ -727,6 +727,10 @@ fn handle_request(
             };
             super::theme3d::list(&library, user)
         }
+        IpcRequest::RenderTheme3dReadouts { settings } => {
+            let library = lianli_shared::theme3d::library_folder(&state.lock().config_path);
+            super::theme3d::readouts(&library, &settings)
+        }
         IpcRequest::StartTheme3dImport { source } => {
             super::theme3d::start_import(state, tx, source)
         }

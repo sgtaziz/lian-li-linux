@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useIpc } from "@/composables/useIpc";
 import { tr } from "@/i18n";
 import { useDaemonStore } from "@/stores/daemon";
-import type { Theme3dImportStatus, Theme3dLibrary } from "@/types";
+import type { Theme3dImportStatus, Theme3dLibrary, Theme3dReadout, Theme3dSettings } from "@/types";
 import { backendText } from "@/utils/backendText";
 
 type ImportResult = { imported: number; skipped: number; failed: number };
@@ -98,5 +98,21 @@ export const useTheme3dStore = defineStore("theme3d", () => {
     });
   }
 
-  return { library, themes, canImport, error, loading, load, importing, importResult, importError, importThemes };
+  async function renderReadouts(settings: Theme3dSettings) {
+    return ipc.request<Theme3dReadout[]>("RenderTheme3dReadouts", { settings });
+  }
+
+  return {
+    library,
+    themes,
+    canImport,
+    error,
+    loading,
+    load,
+    importing,
+    importResult,
+    importError,
+    importThemes,
+    renderReadouts,
+  };
 });
