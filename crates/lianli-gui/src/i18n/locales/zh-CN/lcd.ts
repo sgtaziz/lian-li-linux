@@ -39,7 +39,7 @@ const messages: typeof en = {
     horizontal: "水平位置",
     vertical: "垂直位置",
     positionReset: "重置位置",
-    positionHint: "拖动数值即可移动，也可以点击要放置的位置。数值会始终保持在屏幕范围内。虚线表示曲面的起点和终点。",
+    positionHint: "拖动数值即可移动，也可以先选中数值，再点击要放置的位置。数值会始终保持在屏幕范围内。虚线表示曲面的起点和终点。",
     metrics: {
       cpuUsage: "CPU 使用率",
       gpuUsage: "GPU 使用率",

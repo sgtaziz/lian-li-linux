@@ -36,10 +36,10 @@ const messages: typeof en = {
     sensorMissingNoAutomaticHint: "El sensor elegido no está disponible en este equipo. Elige otro sensor.",
     barMaxReset: "Restablecer",
     barMax: "Máximo de la barra",
-    horizontal: "Horizontal",
-    vertical: "Vertical",
+    horizontal: "Posición horizontal",
+    vertical: "Posición vertical",
     positionReset: "Restablecer posición",
-    positionHint: "Arrastra un valor para moverlo o haz clic donde quieras colocarlo. Siempre queda dentro de la pantalla. Las líneas punteadas marcan dónde empieza y termina la curva.",
+    positionHint: "Arrastra un valor para moverlo, o selecciónalo y haz clic donde quieras colocarlo. Siempre queda dentro de la pantalla. Las líneas punteadas marcan dónde empieza y termina la curva.",
     metrics: {
       cpuUsage: "Uso de CPU",
       gpuUsage: "Uso de GPU",

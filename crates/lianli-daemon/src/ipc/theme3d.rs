@@ -43,7 +43,13 @@ pub fn readouts(library: &Path, settings: &Theme3dSettings) -> IpcResponse {
                 })
                 .collect::<Vec<_>>(),
         ),
-        Err(error) => IpcResponse::error(format!("{error:#}")),
+        Err(error) => {
+            tracing::warn!(
+                "Drawing the readouts of 3D theme {} failed: {error:#}",
+                settings.theme
+            );
+            IpcResponse::from_error(&error)
+        }
     }
 }
 
@@ -266,5 +272,9 @@ mod tests {
             .ends_with("3D9tech/video.mp4"));
         assert_eq!(summary["slots"][0]["metric"], "CPULOAD");
         assert_eq!(summary["slots"][0]["has_bar"], false);
+        assert_eq!(
+            summary["slots"][0]["position"],
+            serde_json::json!([349, 139])
+        );
     }
 }

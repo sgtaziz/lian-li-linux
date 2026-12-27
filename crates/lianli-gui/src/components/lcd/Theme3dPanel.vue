@@ -149,9 +149,12 @@ function onBarMax(index: number, value: number | null) {
 }
 
 const selectedSlot = ref(0);
-watch(selectedTheme, () => { selectedSlot.value = 0; });
-
 const readouts = ref<Theme3dReadout[] | null>(null);
+watch(selectedTheme, () => {
+  selectedSlot.value = 0;
+  readouts.value = null;
+});
+
 const readoutSettings = computed(() => {
   const theme = summary.value;
   if (!theme?.slots.length) return null;
@@ -164,7 +167,12 @@ const readoutSettings = computed(() => {
 watch([readoutSettings, () => store.library], async ([settings], _, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
-  const rendered = settings ? await store.renderReadouts(JSON.parse(settings)).catch(() => null) : null;
+  const rendered = settings
+    ? await store.renderReadouts(JSON.parse(settings)).catch((error) => {
+        console.warn("3D theme readouts could not be drawn", error);
+        return null;
+      })
+    : null;
   if (current) readouts.value = rendered;
 }, { immediate: true });
 

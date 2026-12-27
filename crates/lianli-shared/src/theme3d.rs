@@ -104,7 +104,7 @@ pub struct Theme3dSlotSummary {
     pub position: Option<[i32; 2]>,
 }
 
-/// A readout as the panel draws it, for placing it on a landscape preview.
+/// A readout with a sample value, turned upright for placing it on a landscape preview.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Theme3dReadout {
     pub image_png_base64: String,
@@ -116,7 +116,7 @@ pub struct Theme3dReadout {
     pub max: [i32; 2],
 }
 
-/// Panel coordinates are the landscape view rotated a quarter turn.
+/// Panel coordinates are the landscape view rotated a quarter turn clockwise.
 pub fn landscape_to_panel([x, y]: [i32; 2]) -> [i32; 2] {
     [(PANEL_WIDTH - 1).saturating_sub(y), x]
 }

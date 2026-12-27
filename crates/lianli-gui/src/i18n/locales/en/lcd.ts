@@ -34,10 +34,10 @@ export default {
     sensorMissingNoAutomaticHint: "The picked sensor is not available on this machine. Pick another sensor.",
     barMaxReset: "Reset to default",
     barMax: "Bar max",
-    horizontal: "Horizontal",
-    vertical: "Vertical",
+    horizontal: "Horizontal position",
+    vertical: "Vertical position",
     positionReset: "Reset position",
-    positionHint: "Drag a value to move it, or click where it should go. It stays inside the screen. The dotted lines mark where the curve starts and ends.",
+    positionHint: "Drag a value to move it, or select it and click where it should go. It stays inside the screen. The dotted lines mark where the curve starts and ends.",
     metrics: {
       cpuUsage: "CPU usage",
       gpuUsage: "GPU usage",

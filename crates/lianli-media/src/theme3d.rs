@@ -157,11 +157,16 @@ impl DigitSprites {
         })
     }
 
-    fn three_digit_size(&self) -> (u32, u32) {
-        self.glyph(DigitSet::Three, '8').map_or((0, 0), |glyph| {
-            let (width, height) = glyph.dimensions();
-            (width, height * 3)
-        })
+    fn widest_value_size(&self, unit: Theme3dUnit) -> (u32, u32) {
+        let digits = match unit {
+            Theme3dUnit::Rpm => "8888",
+            Theme3dUnit::Speed => "888888",
+            _ => "888",
+        };
+        self.glyph(digit_set_for(digits), '8')
+            .map_or((0, 0), |glyph| {
+                (glyph.width(), glyph.height() * digits.len() as u32)
+            })
     }
 
     fn glyph(&self, set: DigitSet, ch: char) -> Option<&RgbaImage> {
@@ -668,7 +673,7 @@ impl Slot {
             layout,
             label.dimensions(),
             unit_sprite.dimensions(),
-            digits.map_or((0, 0), DigitSprites::three_digit_size),
+            digits.map_or((0, 0), |digits| digits.widest_value_size(unit)),
         );
         let label_range = [0, 1].map(|axis| {
             let centre = layout.label_center[axis];
@@ -1696,10 +1701,54 @@ mod tests {
         assert_eq!(bottom_right.bar.unwrap().rect[0], 0);
         assert_eq!(bottom_right.label_center[1], 2288 - 70);
 
+        let long_value = move_layout(
+            &layout,
+            [i32::MIN, i32::MIN],
+            shift_range(&layout, (30, 140), (24, 20), (60, 200)),
+        );
+        assert_eq!(long_value.value_center[1], 100);
+        let mut barless = layout.clone();
+        barless.bar = None;
+        let lowest = moved_to(&barless, [i32::MAX, i32::MAX]);
+        assert_eq!(lowest.unit_center[0], 12);
+
         let mut overhanging = layout;
         overhanging.label_center = [1079, 5];
         let kept = moved_to(&overhanging, [0, 0]);
         assert_eq!(kept, overhanging);
+    }
+
+    #[test]
+    fn the_longest_value_of_each_unit_stays_on_the_panel() {
+        let glyphs = |width, height| {
+            vec![RgbaImage::from_pixel(width, height, Rgba([255; 4])); DIGIT_GLYPHS.len()]
+        };
+        let digits = DigitSprites {
+            three: glyphs(60, 70),
+            four: glyphs(50, 60),
+        };
+        for (unit, value, text) in [
+            (Theme3dUnit::Celsius, 100.0, "100"),
+            (Theme3dUnit::Rpm, 2888.0, "2888"),
+            (Theme3dUnit::Speed, 200.0, "195313"),
+        ] {
+            let shown = format_value(unit, value).unwrap();
+            assert_eq!(shown, text);
+            let range = shift_range(
+                &movable_layout(),
+                (30, 140),
+                (24, 20),
+                digits.widest_value_size(unit),
+            );
+            let drawn_at = |x| {
+                let layout = move_layout(&movable_layout(), [x, 500], range);
+                let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+                digits.draw(&mut canvas, &shown, layout.value_center);
+                canvas.pixels().filter(|pixel| pixel[3] > 0).count()
+            };
+            assert_eq!(drawn_at(i32::MIN), drawn_at(1144), "{shown} at the left");
+            assert_eq!(drawn_at(i32::MAX), drawn_at(1144), "{shown} at the right");
+        }
     }
 
     #[test]
@@ -1725,7 +1774,6 @@ mod tests {
         let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
         manifest["labels"] = serde_json::json!(["CPUTEMP"]);
         manifest["slots"] = serde_json::json!([movable_layout()]);
-        manifest["slots"][0]["bar"] = serde_json::Value::Null;
         std::fs::write(&theme_json, manifest.to_string()).unwrap();
 
         let settings = |position: Option<[i32; 2]>| Theme3dSettings {

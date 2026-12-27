@@ -16,6 +16,8 @@ const t = useTranslate();
 const stage = ref<HTMLElement | null>(null);
 const drag = ref<{ index: number; pointer: number; from: PanelPosition; start: PanelPosition } | null>(null);
 
+const pressedStage = ref(false);
+
 const KEY_STEP = 10;
 const KEY_MOVES: Record<string, PanelPosition> = {
   ArrowLeft: [-KEY_STEP, 0],
@@ -30,6 +32,11 @@ function panelPoint(event: MouseEvent): PanelPosition {
     ((event.clientX - box.left) / box.width) * PANEL_SIZE[0],
     ((event.clientY - box.top) / box.height) * PANEL_SIZE[1],
   ];
+}
+
+// Some engines send the click that ends a drag to the stage instead of the dragged readout.
+function onStageClick(event: MouseEvent) {
+  if (pressedStage.value) placeSelected(event);
 }
 
 function placeSelected(event: MouseEvent) {
@@ -88,7 +95,12 @@ function placement(index: number) {
 
 <template>
   <div class="position-picker">
-    <div ref="stage" class="stage" @click="placeSelected">
+    <div
+      ref="stage"
+      class="stage"
+      @pointerdown="pressedStage = $event.target === stage"
+      @click.self="onStageClick"
+    >
       <img class="backdrop" :src="`data:image/jpeg;base64,${preview}`" alt="" draggable="false" />
       <span
         v-for="edge in BEND_EDGES"
@@ -110,7 +122,6 @@ function placement(index: number) {
         :style="placement(index)"
         :aria-label="t('lcd.theme3d.slot', { n: index + 1 })"
         :aria-pressed="index === selected"
-        @click.stop
         @focus="emit('select', index)"
         @pointerdown="onPointerDown($event, index)"
         @pointermove="onPointerMove"
