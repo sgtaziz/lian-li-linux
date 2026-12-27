@@ -150,6 +150,7 @@ function onBarMax(index: number, value: number | null) {
 
 const selectedSlot = ref(0);
 const readouts = ref<Theme3dReadout[] | null>(null);
+const refreshingLimits = ref(false);
 watch(selectedTheme, () => {
   selectedSlot.value = 0;
   readouts.value = null;
@@ -167,13 +168,16 @@ const readoutSettings = computed(() => {
 watch([readoutSettings, () => store.library], async ([settings], _, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
+  refreshingLimits.value = true;
   const rendered = settings
     ? await store.renderReadouts(JSON.parse(settings)).catch((error) => {
         console.warn("3D theme readouts could not be drawn", error);
         return null;
       })
     : null;
-  if (current) readouts.value = rendered;
+  if (!current) return;
+  readouts.value = rendered;
+  refreshingLimits.value = false;
 }, { immediate: true });
 
 // Null until the limits are known, and when the daemon does not report the theme's own positions.
@@ -194,7 +198,7 @@ function setPosition(index: number, position: PanelPosition | null) {
 
 function onMove(index: number, position: PanelPosition) {
   const limits = readouts.value?.[index];
-  if (!limits) return;
+  if (!limits || refreshingLimits.value) return;
   selectedSlot.value = index;
   setPosition(index, clampPosition(position, limits));
 }

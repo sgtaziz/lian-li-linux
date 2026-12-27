@@ -62,7 +62,7 @@ pub struct Theme3dSettings {
     pub slots: Vec<Theme3dSlotConfig>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Theme3dSlotConfig {
     pub metric: Option<String>,
     pub source: Option<SensorSourceConfig>,

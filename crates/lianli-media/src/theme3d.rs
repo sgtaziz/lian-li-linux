@@ -160,19 +160,24 @@ impl DigitSprites {
     /// Room for short and long values, which are drawn with different digit sets.
     fn widest_value_size(&self, unit: Theme3dUnit) -> (u32, u32) {
         let longest = match unit {
-            Theme3dUnit::Rpm => "88888",
-            Theme3dUnit::Speed => "888888",
-            _ => "888",
+            Theme3dUnit::Volt => 4,
+            Theme3dUnit::Rpm => 5,
+            Theme3dUnit::Speed => 6,
+            _ => 3,
         };
-        ["888", longest]
-            .iter()
-            .filter_map(|digits| {
-                let glyph = self.glyph(digit_set_for(digits), '8')?;
-                Some((glyph.width(), glyph.height() * digits.len() as u32))
-            })
-            .fold((0, 0), |room, size| {
-                (room.0.max(size.0), room.1.max(size.1))
-            })
+        let room = |glyphs: &[RgbaImage], count: u32| {
+            let width = glyphs.iter().map(|glyph| glyph.width()).max().unwrap_or(0);
+            let height = glyphs.iter().map(|glyph| glyph.height()).max().unwrap_or(0);
+            // Digits align to the right edge of a centred "9", so wider ones reach further left.
+            let nine = glyphs.get(9).map_or(width, |glyph| glyph.width());
+            (2 * width - nine, height * count)
+        };
+        let short = room(&self.three, 3);
+        if longest == 3 {
+            return short;
+        }
+        let long = room(&self.four, longest);
+        (short.0.max(long.0), short.1.max(long.1))
     }
 
     fn glyph(&self, set: DigitSet, ch: char) -> Option<&RgbaImage> {
@@ -612,14 +617,14 @@ pub fn render_readouts(
         .iter()
         .enumerate()
         .map(|(index, layout)| {
-            let config = Theme3dSlotConfig {
-                position: Some(panel_to_landscape([
-                    CANVAS_WIDTH as i32 / 2,
-                    CANVAS_HEIGHT as i32 / 2,
-                ])),
-                ..settings.slots.get(index).cloned().unwrap_or_default()
-            };
-            let slot = Slot::load(&manifest, layout, Some(&config), &sprites, Some(&digits))?;
+            let config = settings.slots.get(index);
+            let mut slot = Slot::load(&manifest, layout, config, &sprites, Some(&digits))?;
+            let middle = slot.label_range.map(|(first, last)| (first + last) / 2);
+            slot.layout = move_layout(
+                &slot.layout,
+                panel_to_landscape(middle),
+                [(i32::MIN, i32::MAX); 2],
+            );
             canvas.fill(0);
             slot.draw(&mut canvas, Some(sample_value(slot.unit)), &digits);
             slot.readout_image(&canvas)
@@ -1730,15 +1735,23 @@ mod tests {
 
     #[test]
     fn short_and_long_values_stay_on_the_panel() {
-        let glyphs = |width, height| {
-            vec![RgbaImage::from_pixel(width, height, Rgba([255; 4])); DIGIT_GLYPHS.len()]
+        let glyphs = |eight: (u32, u32), nine: (u32, u32), zero: (u32, u32)| {
+            let mut sizes = [eight; DIGIT_GLYPHS.len()];
+            sizes[9] = nine;
+            sizes[0] = zero;
+            sizes
+                .map(|(width, height)| RgbaImage::from_pixel(width, height, Rgba([255; 4])))
+                .to_vec()
         };
         let digits = DigitSprites {
-            three: glyphs(200, 70),
-            four: glyphs(50, 60),
+            three: glyphs((20, 40), (200, 70), (260, 90)),
+            four: glyphs((50, 60), (50, 60), (50, 70)),
         };
         for (unit, value, text) in [
             (Theme3dUnit::Celsius, 100.0, "100"),
+            (Theme3dUnit::Celsius, 99.0, "99"),
+            (Theme3dUnit::Volt, 12000.0, "12.0"),
+            (Theme3dUnit::Volt, 10000.0, "10.0"),
             (Theme3dUnit::Rpm, 950.0, "950"),
             (Theme3dUnit::Rpm, 12000.0, "12000"),
             (Theme3dUnit::Speed, 200.0, "195313"),
@@ -1808,19 +1821,22 @@ mod tests {
         let shown = image::load_from_memory(&readout.png).unwrap().to_rgba8();
         assert_eq!([shown.width(), shown.height()], readout.size);
 
-        for part in ["label_center", "value_center", "unit_center"] {
-            let across = &mut manifest["slots"][0][part][0];
-            *across = (across.as_i64().unwrap() + 80).into();
-        }
-        manifest["slots"][0]["bar"]["rect"][0] = 860.into();
-        let overhanging = dir.path().join("overhanging.json");
-        std::fs::write(&overhanging, manifest.to_string()).unwrap();
-        let unset = Theme3dSettings {
-            theme: "t".into(),
-            slots: Vec::new(),
+        let mut preview_at = |label: i32, value: i32, unit: i32, bar: i32| {
+            let slot = &mut manifest["slots"][0];
+            slot["label_center"][0] = label.into();
+            slot["value_center"][0] = value.into();
+            slot["unit_center"][0] = unit.into();
+            slot["bar"]["rect"][0] = bar.into();
+            let path = dir.path().join("moved.json");
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            render_readouts(&path, &settings(None)).unwrap().remove(0)
         };
-        let whole = render_readouts(&overhanging, &unset).unwrap();
-        assert!(whole[0].png == readout.png, "cut off at the panel edge");
+        assert!(
+            preview_at(1071, 996, 904, 860).png == readout.png,
+            "label cut off"
+        );
+        // From the value's outer edge at -20 to the label's at 815.
+        assert_eq!(preview_at(800, 10, 500, 480).size[1], 835, "value cut off");
 
         for position in [readout.min, readout.max, [342, 88]] {
             let asset =
