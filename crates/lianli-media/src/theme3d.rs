@@ -9,8 +9,9 @@ use lianli_shared::sensors::{
     SensorSource,
 };
 use lianli_shared::theme3d::{
-    load_manifest, metric_category, metric_unit, Theme3dBar, Theme3dManifest, Theme3dSettings,
-    Theme3dSlotConfig, Theme3dSlotLayout, Theme3dUnit,
+    landscape_to_panel, load_manifest, metric_category, metric_unit, panel_to_landscape,
+    Theme3dBar, Theme3dManifest, Theme3dSettings, Theme3dSlotConfig, Theme3dSlotLayout,
+    Theme3dUnit,
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -154,6 +155,29 @@ impl DigitSprites {
             three: load_set("digits3")?,
             four: load_set("digits4")?,
         })
+    }
+
+    /// Room for short and long values, which are drawn with different digit sets.
+    fn widest_value_size(&self, unit: Theme3dUnit) -> (u32, u32) {
+        let longest = match unit {
+            Theme3dUnit::Volt => 4,
+            Theme3dUnit::Rpm => 5,
+            Theme3dUnit::Speed => 6,
+            _ => 3,
+        };
+        let room = |glyphs: &[RgbaImage], count: u32| {
+            let width = glyphs.iter().map(|glyph| glyph.width()).max().unwrap_or(0);
+            let height = glyphs.iter().map(|glyph| glyph.height()).max().unwrap_or(0);
+            // Digits align to the right edge of a centred "9", so wider ones reach further left.
+            let nine = glyphs.get(9).map_or(width, |glyph| glyph.width());
+            (2 * width - nine, height * count)
+        };
+        let short = room(&self.three, 3);
+        if longest == 3 {
+            return short;
+        }
+        let long = room(&self.four, longest);
+        (short.0.max(long.0), short.1.max(long.1))
     }
 
     fn glyph(&self, set: DigitSet, ch: char) -> Option<&RgbaImage> {
@@ -503,10 +527,126 @@ fn relist_with(
     sensors
 }
 
+/// How far a readout can shift on each axis before any part of it would leave the panel.
+fn shift_range(
+    layout: &Theme3dSlotLayout,
+    label: (u32, u32),
+    unit: (u32, u32),
+    value: (u32, u32),
+) -> [(i32, i32); 2] {
+    let parts = [
+        (layout.label_center, label),
+        (layout.unit_center, unit),
+        (layout.value_center, value),
+    ];
+    [(0, CANVAS_WIDTH), (1, CANVAS_HEIGHT)].map(|(axis, limit)| {
+        let mut spans: Vec<(i32, i32)> = parts
+            .iter()
+            .map(|(centre, size)| {
+                let length = [size.0, size.1][axis] as i32;
+                let start = centre[axis] - length / 2;
+                (start, start + length)
+            })
+            .collect();
+        if let Some(bar) = &layout.bar {
+            spans.push((bar.rect[axis], bar.rect[axis] + bar.rect[axis + 2]));
+        }
+        let first = spans.iter().map(|span| span.0).min().unwrap_or(0);
+        let last = spans.iter().map(|span| span.1).max().unwrap_or(0);
+        // Zero stays allowed for themes that already touch an edge.
+        ((-first).min(0), (limit as i32 - last).max(0))
+    })
+}
+
+/// Moves a readout as one piece, stopping at the ends of its range.
+fn move_layout(
+    layout: &Theme3dSlotLayout,
+    position: [i32; 2],
+    range: [(i32, i32); 2],
+) -> Theme3dSlotLayout {
+    let target = landscape_to_panel(position);
+    let shift = [0, 1].map(|axis| {
+        target[axis]
+            .saturating_sub(layout.label_center[axis])
+            .clamp(range[axis].0, range[axis].1)
+    });
+    let moved = |[u, v]: [i32; 2]| [u + shift[0], v + shift[1]];
+    let mut layout = layout.clone();
+    layout.label_center = moved(layout.label_center);
+    layout.unit_center = moved(layout.unit_center);
+    layout.value_center = moved(layout.value_center);
+    if let Some(bar) = &mut layout.bar {
+        let [u, v] = moved([bar.rect[0], bar.rect[1]]);
+        bar.rect[0] = u;
+        bar.rect[1] = v;
+    }
+    layout
+}
+
+fn sample_value(unit: Theme3dUnit) -> f32 {
+    match unit {
+        Theme3dUnit::Percent | Theme3dUnit::Celsius => 88.0,
+        Theme3dUnit::Rpm => 1500.0,
+        Theme3dUnit::Watt => 120.0,
+        Theme3dUnit::Volt => 1200.0,
+        Theme3dUnit::Ghz => 5000.0,
+        Theme3dUnit::Gb => 16.0,
+        Theme3dUnit::Speed => 0.5,
+    }
+}
+
+/// Draws each readout with a sample value, turned upright for the landscape view.
+/// They are drawn mid-panel, where no edge can cut them off.
+pub fn render_readouts(
+    theme_json: &Path,
+    settings: &Theme3dSettings,
+) -> Result<Vec<ReadoutImage>, MediaError> {
+    let manifest = load_manifest(theme_json)
+        .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
+    if manifest.slots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sprites = theme_json
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join("sprites");
+    let digits = DigitSprites::load(&sprites)?;
+    let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+    manifest
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| {
+            let config = settings.slots.get(index);
+            let mut slot = Slot::load(&manifest, layout, config, &sprites, Some(&digits))?;
+            let middle = slot.label_range.map(|(first, last)| (first + last) / 2);
+            slot.layout = move_layout(
+                &slot.layout,
+                panel_to_landscape(middle),
+                [(i32::MIN, i32::MAX); 2],
+            );
+            canvas.fill(0);
+            slot.draw(&mut canvas, Some(sample_value(slot.unit)), &digits);
+            slot.readout_image(&canvas)
+        })
+        .collect()
+}
+
+pub struct ReadoutImage {
+    pub png: Vec<u8>,
+    pub size: [u32; 2],
+    /// Label centre measured from the image's top left corner.
+    pub anchor: [i32; 2],
+    /// Landscape label positions that keep the whole readout on the panel.
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
 struct Slot {
     metric: String,
     unit: Theme3dUnit,
     layout: Theme3dSlotLayout,
+    label_range: [(i32, i32); 2],
     bar_max: f32,
     label: RgbaImage,
     unit_sprite: RgbaImage,
@@ -518,6 +658,7 @@ impl Slot {
         layout: &Theme3dSlotLayout,
         config: Option<&Theme3dSlotConfig>,
         sprites: &Path,
+        digits: Option<&DigitSprites>,
     ) -> Result<Self, MediaError> {
         let metric = config
             .and_then(|config| config.metric.as_deref())
@@ -543,10 +684,25 @@ impl Slot {
                 DEFAULT_BAR_MAX
             }
         });
+        let range = shift_range(
+            layout,
+            label.dimensions(),
+            unit_sprite.dimensions(),
+            digits.map_or((0, 0), |digits| digits.widest_value_size(unit)),
+        );
+        let label_range = [0, 1].map(|axis| {
+            let centre = layout.label_center[axis];
+            (centre + range[axis].0, centre + range[axis].1)
+        });
+        let layout = match config.and_then(|config| config.position) {
+            Some(position) => move_layout(layout, position, range),
+            None => layout.clone(),
+        };
         Ok(Self {
             metric,
             unit,
-            layout: layout.clone(),
+            layout,
+            label_range,
             bar_max,
             label,
             unit_sprite,
@@ -563,6 +719,47 @@ impl Slot {
         if let Some(shown) = shown {
             digits.draw(canvas, &shown, self.layout.value_center);
         }
+    }
+
+    fn readout_image(&self, canvas: &RgbaImage) -> Result<ReadoutImage, MediaError> {
+        let mut drawn = canvas
+            .enumerate_pixels()
+            .filter(|(_, _, pixel)| pixel[3] > 0)
+            .map(|(u, v, _)| (u, v));
+        let first = drawn.next().ok_or_else(|| {
+            MediaError::InvalidConfig(format!("3D theme readout {} is empty", self.metric))
+        })?;
+        let (left, top, right, bottom) =
+            drawn.fold((first.0, first.1, first.0, first.1), |edges, (u, v)| {
+                (
+                    edges.0.min(u),
+                    edges.1.min(v),
+                    edges.2.max(u),
+                    edges.3.max(v),
+                )
+            });
+        let image = image::imageops::rotate270(
+            &image::imageops::crop_imm(canvas, left, top, right - left + 1, bottom - top + 1)
+                .to_image(),
+        );
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                ExtendedColorType::Rgba8,
+            )?;
+        let origin = panel_to_landscape([right as i32, top as i32]);
+        let centre = panel_to_landscape(self.layout.label_center);
+        let [across, along] = self.label_range;
+        Ok(ReadoutImage {
+            png,
+            size: [image.width(), image.height()],
+            anchor: [centre[0] - origin[0], centre[1] - origin[1]],
+            min: panel_to_landscape([across.1, along.0]),
+            max: panel_to_landscape([across.0, along.1]),
+        })
     }
 }
 
@@ -651,24 +848,24 @@ impl Theme3dAsset {
             sensors()
         };
         let now = Instant::now();
+        let digits = if manifest.slots.is_empty() {
+            None
+        } else {
+            Some(DigitSprites::load(&sprites)?)
+        };
         let (slots, slot_sensors): (Vec<Slot>, Vec<SlotSensor>) = manifest
             .slots
             .iter()
             .enumerate()
             .map(|(index, layout)| {
                 let config = settings.and_then(|settings| settings.slots.get(index));
-                let slot = Slot::load(&manifest, layout, config, &sprites)?;
+                let slot = Slot::load(&manifest, layout, config, &sprites, digits.as_ref())?;
                 let lookup = SensorLookup::for_slot(config, &slot.metric);
                 Ok((slot, SlotSensor::new(lookup, all_sensors, now)))
             })
             .collect::<Result<Vec<_>, MediaError>>()?
             .into_iter()
             .unzip();
-        let digits = if slots.is_empty() {
-            None
-        } else {
-            Some(DigitSprites::load(&sprites)?)
-        };
         let mut hide_ranges = manifest.hide_ranges;
         // The all-zero pair is padding and cannot select the first frame alone.
         hide_ranges.retain(|pair| !slots.is_empty() && *pair != [0, 0]);
@@ -1109,6 +1306,7 @@ mod tests {
                 metric: Some("CPUFAN".into()),
                 source: None,
                 bar_max: None,
+                position: None,
             }],
         };
         let asset = Theme3dAsset::load(&theme.join("theme.json"), Some(&settings), &[]).unwrap();
@@ -1335,6 +1533,7 @@ mod tests {
                     metric: None,
                     source: Some(lianli_shared::media::SensorSourceConfig::Constant { value }),
                     bar_max: None,
+                    position: None,
                 }],
             };
             Theme3dAsset::load(&theme_json, Some(&settings), &[])
@@ -1394,6 +1593,7 @@ mod tests {
                 metric: layout.metric.clone(),
                 unit: Theme3dUnit::Celsius,
                 layout: layout.clone(),
+                label_range: [(0, 0); 2],
                 bar_max: DEFAULT_BAR_MAX,
                 label: RgbaImage::new(1, 1),
                 unit_sprite: RgbaImage::new(1, 1),
@@ -1481,12 +1681,185 @@ mod tests {
         assert_eq!(read(7, &new), [Some(43.0)]);
     }
 
+    fn movable_layout() -> Theme3dSlotLayout {
+        serde_json::from_value(serde_json::json!({
+            "metric": "CPUTEMP",
+            "label_center": [991, 342], "value_center": [916, 339], "unit_center": [824, 337],
+            "bar": {"rect": [780, 300, 10, 90], "from": [0, 0, 0], "to": [1, 1, 1]}
+        }))
+        .unwrap()
+    }
+
+    fn moved_to(layout: &Theme3dSlotLayout, position: [i32; 2]) -> Theme3dSlotLayout {
+        let range = shift_range(layout, (30, 140), (24, 20), (60, 120));
+        move_layout(layout, position, range)
+    }
+
+    #[test]
+    fn a_position_moves_every_part_of_a_readout_together() {
+        let layout = movable_layout();
+        assert_eq!(moved_to(&layout, [342, 88]), layout);
+
+        let moved = moved_to(&layout, [1942, 188]);
+        assert_eq!(moved.label_center, [891, 1942]);
+        assert_eq!(moved.value_center, [816, 1939]);
+        assert_eq!(moved.unit_center, [724, 1937]);
+        assert_eq!(moved.bar.unwrap().rect, [680, 1900, 10, 90]);
+    }
+
+    #[test]
+    fn a_position_never_pushes_a_readout_off_the_panel() {
+        let layout = movable_layout();
+        let top_left = moved_to(&layout, [i32::MIN, i32::MIN]);
+        assert_eq!(top_left.label_center, [1065, 70]);
+        let bottom_right = moved_to(&layout, [i32::MAX, i32::MAX]);
+        assert_eq!(bottom_right.bar.unwrap().rect[0], 0);
+        assert_eq!(bottom_right.label_center[1], 2288 - 70);
+
+        let long_value = move_layout(
+            &layout,
+            [i32::MIN, i32::MIN],
+            shift_range(&layout, (30, 140), (24, 20), (60, 200)),
+        );
+        assert_eq!(long_value.value_center[1], 100);
+        let mut barless = layout.clone();
+        barless.bar = None;
+        let lowest = moved_to(&barless, [i32::MAX, i32::MAX]);
+        assert_eq!(lowest.unit_center[0], 12);
+
+        let mut overhanging = layout;
+        overhanging.label_center = [1079, 5];
+        let kept = moved_to(&overhanging, [0, 0]);
+        assert_eq!(kept, overhanging);
+    }
+
+    #[test]
+    fn short_and_long_values_stay_on_the_panel() {
+        let glyphs = |eight: (u32, u32), nine: (u32, u32), zero: (u32, u32)| {
+            let mut sizes = [eight; DIGIT_GLYPHS.len()];
+            sizes[9] = nine;
+            sizes[0] = zero;
+            sizes
+                .map(|(width, height)| RgbaImage::from_pixel(width, height, Rgba([255; 4])))
+                .to_vec()
+        };
+        let digits = DigitSprites {
+            three: glyphs((20, 40), (200, 70), (260, 90)),
+            four: glyphs((50, 60), (50, 60), (50, 70)),
+        };
+        for (unit, value, text) in [
+            (Theme3dUnit::Celsius, 100.0, "100"),
+            (Theme3dUnit::Celsius, 99.0, "99"),
+            (Theme3dUnit::Volt, 12000.0, "12.0"),
+            (Theme3dUnit::Volt, 10000.0, "10.0"),
+            (Theme3dUnit::Rpm, 950.0, "950"),
+            (Theme3dUnit::Rpm, 12000.0, "12000"),
+            (Theme3dUnit::Speed, 200.0, "195313"),
+        ] {
+            let shown = format_value(unit, value).unwrap();
+            assert_eq!(shown, text);
+            let range = shift_range(
+                &movable_layout(),
+                (30, 140),
+                (24, 20),
+                digits.widest_value_size(unit),
+            );
+            let drawn_at = |position| {
+                let layout = move_layout(&movable_layout(), position, range);
+                let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+                digits.draw(&mut canvas, &shown, layout.value_center);
+                canvas.pixels().filter(|pixel| pixel[3] > 0).count()
+            };
+            for corner in [[i32::MIN; 2], [i32::MAX; 2]] {
+                assert_eq!(
+                    drawn_at(corner),
+                    drawn_at([1144, 500]),
+                    "{shown} at {corner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_readout_image_matches_what_the_panel_draws_at_every_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sprites = dir.path().join("sprites");
+        let save = |name: &str, width: u32, height: u32| {
+            let path = sprites.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            RgbaImage::from_fn(width, height, |x, y| Rgba([x as u8, y as u8, 9, 255]))
+                .save(path)
+                .unwrap();
+        };
+        save("label/CPUTEMP.png", 30, 140);
+        save("unit/C.png", 24, 20);
+        for set in ["digits3", "digits4"] {
+            for glyph in DIGIT_GLYPHS {
+                save(&format!("{set}/{glyph}.png"), 60, 40);
+            }
+        }
+        std::fs::write(dir.path().join("video.h264"), "x").unwrap();
+        let theme_json = dir.path().join("theme.json");
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["labels"] = serde_json::json!(["CPUTEMP"]);
+        manifest["slots"] = serde_json::json!([movable_layout()]);
+        std::fs::write(&theme_json, manifest.to_string()).unwrap();
+
+        let settings = |position: Option<[i32; 2]>| Theme3dSettings {
+            theme: "t".into(),
+            slots: vec![Theme3dSlotConfig {
+                metric: None,
+                source: None,
+                bar_max: None,
+                position,
+            }],
+        };
+        let readouts = render_readouts(&theme_json, &settings(Some([700, 700]))).unwrap();
+        let [readout] = readouts.as_slice() else {
+            panic!("expected one readout");
+        };
+        let shown = image::load_from_memory(&readout.png).unwrap().to_rgba8();
+        assert_eq!([shown.width(), shown.height()], readout.size);
+
+        let mut preview_at = |label: i32, value: i32, unit: i32, bar: i32| {
+            let slot = &mut manifest["slots"][0];
+            slot["label_center"][0] = label.into();
+            slot["value_center"][0] = value.into();
+            slot["unit_center"][0] = unit.into();
+            slot["bar"]["rect"][0] = bar.into();
+            let path = dir.path().join("moved.json");
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            render_readouts(&path, &settings(None)).unwrap().remove(0)
+        };
+        assert!(
+            preview_at(1071, 996, 904, 860).png == readout.png,
+            "label cut off"
+        );
+        // From the value's outer edge at -20 to the label's at 815.
+        assert_eq!(preview_at(800, 10, 500, 480).size[1], 835, "value cut off");
+
+        for position in [readout.min, readout.max, [342, 88]] {
+            let asset =
+                Theme3dAsset::load(&theme_json, Some(&settings(Some(position))), &[]).unwrap();
+            let panel = render(&asset, &[Some(sample_value(Theme3dUnit::Celsius))]);
+            let landscape = image::imageops::rotate270(&panel);
+            let origin = [
+                position[0] - readout.anchor[0],
+                position[1] - readout.anchor[1],
+            ];
+            let mut expected = RgbaImage::new(landscape.width(), landscape.height());
+            image::imageops::replace(&mut expected, &shown, origin[0].into(), origin[1].into());
+            assert!(landscape == expected, "differs at {position:?}");
+        }
+    }
+
     #[test]
     fn a_picked_sensor_is_looked_up_as_picked_and_automatic_by_category() {
         let picked = Theme3dSlotConfig {
             metric: None,
             source: Some(SensorSourceConfig::Constant { value: 1.0 }),
             bar_max: None,
+            position: None,
         };
         assert!(matches!(
             SensorLookup::for_slot(Some(&picked), "CPUTEMP"),

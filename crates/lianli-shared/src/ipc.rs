@@ -217,6 +217,10 @@ pub enum IpcRequest {
     ListPwmHeaders,
     GetLcdTemplates,
     List3dThemes,
+    /// Returns a `Theme3dReadout` for each value the theme shows.
+    RenderTheme3dReadouts {
+        settings: crate::theme3d::Theme3dSettings,
+    },
     StartTheme3dImport {
         source: std::path::PathBuf,
     },
@@ -358,6 +362,7 @@ impl IpcRequest {
             | Self::ListPwmHeaders
             | Self::GetLcdTemplates
             | Self::List3dThemes
+            | Self::RenderTheme3dReadouts { .. }
             | Self::GetTheme3dImportStatus
             | Self::RenderTemplatePreview { .. }
             | Self::RenderSensorPreview { .. }

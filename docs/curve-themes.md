@@ -34,6 +34,11 @@ source folder and allow space for both the raw video and an MP4.
 4. Select a tile. Some videos have no readout slots. For the others, choose
    a metric and an available sensor for each slot, then save. A missing sensor
    can leave a label and unit on screen without a number.
+5. To move a readout, drag it on the preview, or select it and click a new spot.
+   You can also enter the horizontal and vertical position of its label. The
+   value, unit and bar move with it, and stop at the edges of the screen.
+   **Reset position** returns to the theme's own layout, and so does choosing
+   another theme. Positions are saved with the LCD settings.
 
 The importer reads layout and bitmap data without instantiating .NET objects.
 It restores the first 2 KiB of an obfuscated video, checks the portrait stream

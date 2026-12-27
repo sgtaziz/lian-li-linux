@@ -1,16 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useDaemonStore } from "@/stores/daemon";
-import type { LcdConfig, SensorCategory, Theme3dSlotConfig, Theme3dSummary } from "@/types";
+import type {
+  LcdConfig,
+  SensorCategory,
+  Theme3dReadout,
+  Theme3dSettings,
+  Theme3dSlotConfig,
+  Theme3dSummary,
+} from "@/types";
 import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
 import { useLcdStore } from "@/stores/lcd";
 import { useTheme3dStore } from "@/stores/theme3d";
 import { enumerateSensorsAsOptions, decodeOption, sourceKey, sourceToConfig } from "@/stores/sensorOptions";
 import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory, metricLabelKey } from "@/utils/theme3dMetrics";
+import { clampPosition, type PanelPosition } from "@/utils/theme3dPosition";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
+import Theme3dPosition from "@/components/lcd/Theme3dPosition.vue";
 
 const props = defineProps<{ entry: LcdConfig }>();
 
@@ -138,6 +147,69 @@ function onBarMax(index: number, value: number | null) {
   slotConfig(index).bar_max = value;
   config.markDirty();
 }
+
+const selectedSlot = ref(0);
+const readouts = ref<Theme3dReadout[] | null>(null);
+const refreshingLimits = ref(false);
+watch(selectedTheme, () => {
+  selectedSlot.value = 0;
+  readouts.value = null;
+});
+
+const readoutSettings = computed(() => {
+  const theme = summary.value;
+  if (!theme?.slots.length) return null;
+  const slots = theme.slots.map((_, index) => {
+    const slot = props.entry.theme3d?.slots[index];
+    return { metric: slot?.metric ?? null, source: null, bar_max: slot?.bar_max ?? null };
+  });
+  return JSON.stringify({ theme: theme.id, slots } satisfies Theme3dSettings);
+});
+watch([readoutSettings, () => store.library], async ([settings], _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  refreshingLimits.value = true;
+  const rendered = settings
+    ? await store.renderReadouts(JSON.parse(settings)).catch((error) => {
+        console.warn("3D theme readouts could not be drawn", error);
+        return null;
+      })
+    : null;
+  if (!current) return;
+  readouts.value = rendered;
+  refreshingLimits.value = false;
+}, { immediate: true });
+
+// Null until the limits are known, and when the daemon does not report the theme's own positions.
+const positions = computed<PanelPosition[] | null>(() => {
+  const slots = summary.value?.slots ?? [];
+  const shown = slots.flatMap((slot, index) => {
+    const position = props.entry.theme3d?.slots[index]?.position ?? slot.position;
+    const limits = readouts.value?.[index];
+    return position && limits ? [clampPosition(position, limits)] : [];
+  });
+  return shown.length > 0 && shown.length === slots.length ? shown : null;
+});
+
+function setPosition(index: number, position: PanelPosition | null) {
+  slotConfig(index).position = position;
+  config.markDirty();
+}
+
+function onMove(index: number, position: PanelPosition) {
+  const limits = readouts.value?.[index];
+  if (!limits || refreshingLimits.value) return;
+  selectedSlot.value = index;
+  setPosition(index, clampPosition(position, limits));
+}
+
+function onAxis(index: number, axis: 0 | 1, value: number) {
+  const current = positions.value?.[index];
+  if (!current) return;
+  const next: PanelPosition = [...current];
+  next[axis] = value;
+  onMove(index, next);
+}
 </script>
 
 <template>
@@ -146,6 +218,15 @@ function onBarMax(index: number, value: number | null) {
     <n-alert v-if="selectedTheme && !summary && store.library && !store.loading && !store.importing && !store.error" type="warning">
       {{ t("lcd.theme3d.missingTheme", { theme: selectedTheme }) }}
     </n-alert>
+    <Theme3dPosition
+      v-if="summary && positions && readouts"
+      :preview="summary.preview_jpeg_base64"
+      :positions="positions"
+      :readouts="readouts"
+      :selected="selectedSlot"
+      @select="(index) => (selectedSlot = index)"
+      @move="onMove"
+    />
     <div v-if="summary" class="slots">
       <div v-for="(_, index) in summary.slots" :key="index" class="slot">
         <h4 class="slot-title">{{ t("lcd.theme3d.slot", { n: index + 1 }) }}</h4>
@@ -190,6 +271,42 @@ function onBarMax(index: number, value: number | null) {
             {{ t("lcd.theme3d.barMaxReset") }}
           </n-button>
         </div>
+        <div v-if="positions && readouts" class="field">
+          <div class="axes">
+            <div class="field">
+              <label class="muted">{{ t("lcd.theme3d.horizontal") }}</label>
+              <NumberField
+                :model-value="positions[index][0]"
+                :label="t('lcd.theme3d.horizontal')"
+                unit="px"
+                :min="readouts[index].min[0]"
+                :max="readouts[index].max[0]"
+                :disabled="refreshingLimits"
+                @update:model-value="(v) => onAxis(index, 0, v)"
+              />
+            </div>
+            <div class="field">
+              <label class="muted">{{ t("lcd.theme3d.vertical") }}</label>
+              <NumberField
+                :model-value="positions[index][1]"
+                :label="t('lcd.theme3d.vertical')"
+                unit="px"
+                :min="readouts[index].min[1]"
+                :max="readouts[index].max[1]"
+                :disabled="refreshingLimits"
+                @update:model-value="(v) => onAxis(index, 1, v)"
+              />
+            </div>
+          </div>
+          <n-button
+            v-if="entry.theme3d?.slots[index]?.position"
+            size="tiny"
+            quaternary
+            @click="setPosition(index, null)"
+          >
+            {{ t("lcd.theme3d.positionReset") }}
+          </n-button>
+        </div>
       </div>
     </div>
   </div>
@@ -223,5 +340,10 @@ function onBarMax(index: number, value: number | null) {
 .hint {
   margin: 0;
   font-size: 12px;
+}
+.axes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 </style>

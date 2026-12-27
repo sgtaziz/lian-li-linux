@@ -67,6 +67,9 @@ pub struct Theme3dSlotConfig {
     pub metric: Option<String>,
     pub source: Option<SensorSourceConfig>,
     pub bar_max: Option<f32>,
+    /// Label centre in landscape pixels from the top left. `None` keeps the theme's own position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -96,6 +99,30 @@ pub struct Theme3dSummary {
 pub struct Theme3dSlotSummary {
     pub metric: String,
     pub has_bar: bool,
+    /// The theme's own label centre, in the coordinates of `Theme3dSlotConfig::position`.
+    #[serde(default)]
+    pub position: Option<[i32; 2]>,
+}
+
+/// A readout with a sample value, turned upright for placing it on a landscape preview.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Theme3dReadout {
+    pub image_png_base64: String,
+    pub size: [u32; 2],
+    /// Label centre measured from the image's top left corner.
+    pub anchor: [i32; 2],
+    /// Positions that keep the whole readout on the panel.
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+/// Panel coordinates are the landscape view rotated a quarter turn clockwise.
+pub fn landscape_to_panel([x, y]: [i32; 2]) -> [i32; 2] {
+    [(PANEL_WIDTH - 1).saturating_sub(y), x]
+}
+
+pub fn panel_to_landscape([u, v]: [i32; 2]) -> [i32; 2] {
+    [v, (PANEL_WIDTH - 1).saturating_sub(u)]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,6 +484,33 @@ mod tests {
         assert_eq!(metric_category("CPUTEMP"), Some(SensorCategory::CpuTemp));
         assert_eq!(metric_category("CPUFAN"), None);
         assert_eq!(metric_unit("NOPE"), None);
+    }
+
+    #[test]
+    fn slot_position_is_optional_and_unset_ones_are_not_written() {
+        let old = serde_json::json!({"metric": null, "source": null, "bar_max": null});
+        let slot: Theme3dSlotConfig = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(slot.position, None);
+        assert_eq!(serde_json::to_value(&slot).unwrap(), old);
+
+        let mut placed = old;
+        placed["position"] = serde_json::json!([1946, 88]);
+        let slot: Theme3dSlotConfig = serde_json::from_value(placed.clone()).unwrap();
+        assert_eq!(slot.position, Some([1946, 88]));
+        assert_eq!(serde_json::to_value(&slot).unwrap(), placed);
+    }
+
+    #[test]
+    fn landscape_corners_map_to_the_rotated_panel_and_back() {
+        for (landscape, panel) in [
+            ([0, 0], [1079, 0]),
+            ([2287, 0], [1079, 2287]),
+            ([0, 1079], [0, 0]),
+            ([2287, 1079], [0, 2287]),
+        ] {
+            assert_eq!(landscape_to_panel(landscape), panel);
+            assert_eq!(panel_to_landscape(panel), landscape);
+        }
     }
 
     #[test]

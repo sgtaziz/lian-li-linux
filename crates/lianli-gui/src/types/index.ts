@@ -340,6 +340,7 @@ export interface Theme3dSlotConfig {
   metric: string | null;
   source: SensorSourceConfig | null;
   bar_max: number | null;
+  position?: [number, number] | null;
 }
 
 export interface Theme3dSettings {
@@ -350,6 +351,15 @@ export interface Theme3dSettings {
 export interface Theme3dSlotSummary {
   metric: string;
   has_bar: boolean;
+  position?: [number, number] | null;
+}
+
+export interface Theme3dReadout {
+  image_png_base64: string;
+  size: [number, number];
+  anchor: [number, number];
+  min: [number, number];
+  max: [number, number];
 }
 
 export interface Theme3dSummary {
