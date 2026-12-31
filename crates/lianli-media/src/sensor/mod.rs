@@ -1,5 +1,6 @@
 mod bitmap_glyphs;
 mod gauge;
+mod smoothing;
 mod text;
 
 use crate::common::{
@@ -13,10 +14,11 @@ use lianli_shared::media::{SensorDescriptor, SensorRange, SensorSourceConfig};
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::sensors::SensorInfo;
 use parking_lot::Mutex;
+use smoothing::ValueSmoother;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use text::{draw_sensor_text_fallback, draw_sensor_text_ttf, TextRenderParams};
 use tracing::warn;
 
@@ -55,6 +57,7 @@ pub struct SensorAsset {
     render_height: u32,
     previous_value: Mutex<String>,
     held_reading: Mutex<HeldReading>,
+    smoother: Mutex<ValueSmoother>,
     frame_index: AtomicUsize,
     quality_memo: JpegQualityMemo,
     _retained_budget: crate::resource_budget::RetainedBudget,
@@ -197,6 +200,7 @@ impl SensorAsset {
         };
 
         let update_interval = Duration::from_millis(update_interval_ms.clamp(100, 10_000));
+        let smoothing = Duration::from_millis(u64::from(descriptor.smoothing_ms.min(10_000)));
         let max_radius = ((rw.min(rh) as f32 / 2.0) - 6.0).max(20.0);
         let gauge_outer_radius = descriptor.gauge_outer_radius.clamp(20.0, max_radius);
         let gauge_thickness = descriptor
@@ -235,6 +239,7 @@ impl SensorAsset {
             render_height: rh,
             previous_value: Mutex::new("N/A".into()),
             held_reading: Mutex::default(),
+            smoother: Mutex::new(ValueSmoother::new(smoothing)),
             frame_index: 1.into(),
             quality_memo: JpegQualityMemo::default(),
             _retained_budget: retained_budget,
@@ -249,7 +254,7 @@ impl SensorAsset {
     /// previous frame and `force` is false. Returns `Ok(None)` when skipped.
     pub fn render_frame(&self, force: bool) -> Result<Option<FrameInfo>, MediaError> {
         let text_work = crate::text_work::FrameTextWork::begin();
-        let reading = self.read_value();
+        let reading = self.displayed_value();
         let value_text = self.format_value(reading);
         let value = if reading.is_finite() {
             reading.clamp(0.0, 100.0)
@@ -319,7 +324,7 @@ impl SensorAsset {
 
     pub fn render_frame_rgba(&self, force: bool) -> Result<Option<RgbaImage>, MediaError> {
         let text_work = crate::text_work::FrameTextWork::begin();
-        let reading = self.read_value();
+        let reading = self.displayed_value();
         let value_text = self.format_value(reading);
         let value = if reading.is_finite() {
             reading.clamp(0.0, 100.0)
@@ -425,6 +430,11 @@ impl SensorAsset {
         self.ranges.last().map(|(_, c)| *c).unwrap_or([0, 200, 0])
     }
 
+    fn displayed_value(&self) -> f32 {
+        let reading = self.read_value();
+        self.smoother.lock().advance(reading, Instant::now())
+    }
+
     fn read_value(&self) -> f32 {
         match &self.source {
             SensorSource::Constant(value) => *value,
@@ -515,6 +525,31 @@ mod tests {
         std::fs::write(&path, "55").unwrap();
         assert!(asset.render_frame(false).unwrap().is_some());
         assert_eq!(*asset.previous_value.lock(), "55");
+    }
+
+    #[test]
+    fn smoothed_gauge_eases_toward_a_new_reading_instead_of_jumping() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        std::fs::write(&path, "20").unwrap();
+        let descriptor = serde_json::from_value(serde_json::json!({
+            "label": "CPU", "unit": "°C", "source": {"type": "constant", "value": 0.0},
+            "smoothing_ms": 10_000
+        }))
+        .unwrap();
+        let asset =
+            SensorAsset::new(&descriptor, 0.0, &ScreenInfo::TLLCD, &[], None, 1000).unwrap();
+        let mut asset = Arc::try_unwrap(asset).unwrap();
+        asset.source = SensorSource::Resolved(lianli_shared::sensors::ResolvedSensor::SysfsFile {
+            path: path.clone(),
+            divider: 1,
+        });
+
+        assert!(asset.render_frame_rgba(true).unwrap().is_some());
+        assert_eq!(*asset.previous_value.lock(), "20");
+        std::fs::write(&path, "90").unwrap();
+        assert!(asset.render_frame_rgba(true).unwrap().is_some());
+        assert_eq!(*asset.previous_value.lock(), "20");
     }
 
     #[test]
