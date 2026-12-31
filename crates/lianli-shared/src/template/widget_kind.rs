@@ -328,6 +328,10 @@ pub enum WidgetKind {
         value_max: f32,
         start_angle: f32,
         sweep_angle: f32,
+        /// Space between the widget box and the track's outer edge, so the
+        /// glow has room to spread.
+        #[serde(default)]
+        inset: f32,
         #[serde(default = "default_comet_thickness")]
         thickness: f32,
         /// Radius of the track's outer edge at the corners.
@@ -622,6 +626,7 @@ impl WidgetKind {
             value_min,
             value_max,
             sweep_angle,
+            inset,
             thickness,
             corner_radius,
             tail_length,
@@ -642,6 +647,9 @@ impl WidgetKind {
         }
         if !(finite(sweep_angle) && *sweep_angle != 0.0 && sweep_angle.abs() <= 360.0) {
             return Err("sweep_angle must be non-zero and within ±360".into());
+        }
+        if !(finite(inset) && *inset >= 0.0) {
+            return Err("inset must not be negative".into());
         }
         if !(finite(thickness) && *thickness > 0.0) {
             return Err("thickness must be positive".into());

@@ -24,14 +24,15 @@ impl Track {
     pub(in super::super::super) fn new(
         width: f32,
         height: f32,
+        inset: f32,
         thickness: f32,
         corner_radius: f32,
         start_deg: f32,
         sweep_deg: f32,
     ) -> Self {
         let half_thickness = thickness / 2.0;
-        let a = (width / 2.0 - half_thickness).max(0.0);
-        let b = (height / 2.0 - half_thickness).max(0.0);
+        let a = (width / 2.0 - inset - half_thickness).max(0.0);
+        let b = (height / 2.0 - inset - half_thickness).max(0.0);
         let radius = (corner_radius - half_thickness).clamp(0.0, a.min(b));
         let mut track = Self {
             cx: width / 2.0,
@@ -205,7 +206,7 @@ mod tests {
     }
 
     fn cpu_track() -> Track {
-        Track::new(448.0, 448.0, 46.0, 83.0, 135.0, 225.0)
+        Track::new(448.0, 448.0, 0.0, 46.0, 83.0, 135.0, 225.0)
     }
 
     #[test]
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_negative_sweep_runs_counter_clockwise() {
-        let track = Track::new(448.0, 448.0, 24.0, 83.0, 117.85, -102.0);
+        let track = Track::new(448.0, 448.0, 0.0, 24.0, 83.0, 117.85, -102.0);
         let (x0, y0) = track.point_at(0.0);
         let (x1, y1) = track.point_at(10.0);
         assert!(
@@ -269,14 +270,14 @@ mod tests {
 
     #[test]
     fn a_track_can_cross_zero_degrees() {
-        let track = Track::new(448.0, 448.0, 24.0, 83.0, 330.0, 60.0);
+        let track = Track::new(448.0, 448.0, 0.0, 24.0, 83.0, 330.0, 60.0);
         let (x, y) = track.point_at(track.length() / 2.0);
         assert!(close(x, 436.0, 0.1) && close(y, 224.0, 0.1), "({x}, {y})");
     }
 
     #[test]
     fn a_full_sweep_covers_the_whole_perimeter() {
-        let track = Track::new(100.0, 60.0, 10.0, 0.0, 0.0, 360.0);
+        let track = Track::new(100.0, 60.0, 0.0, 10.0, 0.0, 0.0, 360.0);
         assert!(
             close(track.length(), 2.0 * (90.0 + 50.0), 0.01),
             "{}",

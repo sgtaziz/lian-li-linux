@@ -12,7 +12,7 @@ mod catalog_review;
 mod catalog_storage;
 pub mod widget_kind;
 
-pub use widget_kind::{default_gradient_stops, GradientStop, WidgetKind};
+pub use widget_kind::{default_comet_stops, default_gradient_stops, GradientStop, WidgetKind};
 
 /// Accepts both `[r,g,b]` (alpha defaults to 255) and `[r,g,b,a]` so older
 /// hand-written templates keep loading after the alpha channel was added.
@@ -414,6 +414,7 @@ mod tests {
             (serde_json::json!({"sweep_angle": 0.0}), "sweep_angle"),
             (serde_json::json!({"sweep_angle": 361.0}), "sweep_angle"),
             (serde_json::json!({"thickness": 0.0}), "thickness"),
+            (serde_json::json!({"inset": -1.0}), "inset"),
             (serde_json::json!({"corner_radius": -1.0}), "corner_radius"),
             (serde_json::json!({"value_max": 0.0}), "value_max"),
             (serde_json::json!({"tail_length": 0.0}), "tail_length"),
