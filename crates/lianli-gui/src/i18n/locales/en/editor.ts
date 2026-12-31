@@ -104,6 +104,7 @@ export default {
       color: "Color",
       align: "Align",
       letterSpacing: "Letter Spacing",
+      flipDigits: "Flip digits",
       source: "Source",
       format: "Format",
       unit: "Unit",

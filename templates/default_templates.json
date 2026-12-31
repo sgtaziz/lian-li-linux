@@ -1957,6 +1957,43 @@
           "sha256": "2176e95c55209f1a2eb317ad41c79b6672355b01d1637e6aadd0211b4916b69a"
         }
       ]
+    },
+    {
+      "id": "groundhog-radio",
+      "name": "Groundhog Radio",
+      "description": "1970s clock radio dashboard with stacked flip-clock minutes and seconds, and CPU/GPU tuning dials.",
+      "author": "marvinduranr",
+      "min_daemon_version": "1.4.1",
+      "folder": "groundhog-radio",
+      "template_file": "template.json",
+      "template_sha256": "803c78bb283d8de37cdf82f68a94db5294b4f8e272570092af6ebc9c46110cef",
+      "preview": "preview.png",
+      "preview_sha256": "ca6ccc77abb48cc89c150fae5fa00cfe3fb9dcb40e2b69bc17be3bb3a055946e",
+      "base_width": 1920,
+      "base_height": 480,
+      "rotated": true,
+      "files": [
+        {
+          "path": "CREDITS.md",
+          "sha256": "c1b79d2eb19ec4d24f596e1be7b2a9e841b218a521929aa982e02a1f06474431"
+        },
+        {
+          "path": "Liberation-LICENSE.txt",
+          "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+        },
+        {
+          "path": "LiberationSans-Bold.ttf",
+          "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173"
+        },
+        {
+          "path": "dials.png",
+          "sha256": "bfce8e56af780103eb9ef7530e6abf54258aadbe0aa3f672c5e9de09ca3cb006"
+        },
+        {
+          "path": "faceplate.png",
+          "sha256": "111d70c993124ed901e3efb7934066598638271c079848cf5a9c825c82a16367"
+        }
+      ]
     }
   ]
 }

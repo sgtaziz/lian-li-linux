@@ -1,0 +1,293 @@
+{
+  "id": "groundhog-radio",
+  "name": "Groundhog Radio",
+  "base_width": 1920,
+  "base_height": 480,
+  "rotated": true,
+  "target_device": "Universal Screen 8.8\" (480×1920)",
+  "background": {
+    "type": "image",
+    "path": "faceplate.png"
+  },
+  "widgets": [
+    {
+      "id": "Dial scales",
+      "x": 960,
+      "y": 240,
+      "width": 1920,
+      "height": 480,
+      "kind": {
+        "type": "image",
+        "path": "dials.png",
+        "opacity": 1,
+        "fit": "contain"
+      }
+    },
+    {
+      "id": "cpu needle",
+      "x": 337,
+      "y": 241,
+      "width": 196,
+      "height": 196,
+      "kind": {
+        "type": "speedometer",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 0,
+        "value_max": 100,
+        "start_angle": 220,
+        "sweep_angle": 100,
+        "needle_color": [
+          255,
+          127,
+          35,
+          255
+        ],
+        "tick_color": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "background_color": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "show_gauge": false,
+        "show_needle": true,
+        "needle_width": 7,
+        "needle_length_pct": 0.91
+      },
+      "sensor_category": "cpu_usage",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "cpu temp",
+      "x": 338,
+      "y": 275,
+      "width": 130,
+      "height": 42,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": " °C",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 32,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center"
+      },
+      "sensor_category": "cpu_temp",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "cpu usage",
+      "x": 477,
+      "y": 275,
+      "width": 130,
+      "height": 42,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": " %",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 32,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center"
+      },
+      "sensor_category": "cpu_usage",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "gpu needle",
+      "x": 1580,
+      "y": 241,
+      "width": 196,
+      "height": 196,
+      "kind": {
+        "type": "speedometer",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 0,
+        "value_max": 100,
+        "start_angle": 220,
+        "sweep_angle": 100,
+        "needle_color": [
+          255,
+          127,
+          35,
+          255
+        ],
+        "tick_color": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "background_color": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "show_gauge": false,
+        "show_needle": true,
+        "needle_width": 7,
+        "needle_length_pct": 0.91
+      },
+      "sensor_category": "gpu_usage",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "gpu temp",
+      "x": 1583,
+      "y": 275,
+      "width": 130,
+      "height": 42,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": " °C",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 32,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center"
+      },
+      "sensor_category": "gpu_temp",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "gpu usage",
+      "x": 1721,
+      "y": 275,
+      "width": 130,
+      "height": 42,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": " %",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 32,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center"
+      },
+      "sensor_category": "gpu_usage",
+      "update_interval_ms": 500
+    },
+    {
+      "id": "Hours",
+      "x": 782.0,
+      "y": 233,
+      "width": 320,
+      "height": 212,
+      "kind": {
+        "type": "clock_digital",
+        "format": "%H",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 183,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center",
+        "letter_spacing": 56,
+        "flip": true
+      }
+    },
+    {
+      "id": "Minutes",
+      "x": 1143,
+      "y": 174,
+      "width": 300,
+      "height": 110,
+      "kind": {
+        "type": "clock_digital",
+        "format": "%M",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 132,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center",
+        "letter_spacing": 48,
+        "flip": true
+      }
+    },
+    {
+      "id": "Seconds",
+      "x": 1143,
+      "y": 290,
+      "width": 300,
+      "height": 110,
+      "kind": {
+        "type": "clock_digital",
+        "format": "%S",
+        "font": {
+          "path": "LiberationSans-Bold.ttf"
+        },
+        "font_size": 132,
+        "color": [
+          255,
+          226,
+          175,
+          255
+        ],
+        "align": "center",
+        "flip": true,
+        "letter_spacing": 48
+      }
+    }
+  ]
+}

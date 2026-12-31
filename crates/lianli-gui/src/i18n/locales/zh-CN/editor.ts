@@ -106,6 +106,7 @@ const messages: typeof en = {
       color: "颜色",
       align: "对齐",
       letterSpacing: "字间距",
+      flipDigits: "数字翻页动画",
       source: "数据源",
       format: "格式",
       unit: "单位",

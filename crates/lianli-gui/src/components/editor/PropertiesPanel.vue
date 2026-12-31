@@ -148,6 +148,7 @@ const FIELD_LABELS: Partial<Record<string, MessageKey>> = {
   color: "editor.properties.fields.color",
   align: "editor.properties.fields.align",
   letter_spacing: "editor.properties.fields.letterSpacing",
+  flip: "editor.properties.fields.flipDigits",
   source: "editor.properties.fields.source",
   format: "editor.properties.fields.format",
   unit: "editor.properties.fields.unit",

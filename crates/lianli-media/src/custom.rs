@@ -506,6 +506,15 @@ impl CustomAsset {
                         state.last_sample_at = Some(now);
                     }
                 }
+                WidgetKind::ClockDigital { flip: true, .. } => {
+                    let timestamp = chrono::Local::now().timestamp_millis();
+                    let phase = (timestamp.rem_euclid(1000) / 33).min(12);
+                    let key = (timestamp.div_euclid(1000) * 13 + phase) as u64;
+                    if state.last_clock_key != Some(key) {
+                        state.last_clock_key = Some(key);
+                        any_dynamic_changed = true;
+                    }
+                }
                 WidgetKind::ClockDigital { .. } | WidgetKind::ClockAnalog { .. } => {
                     let key = elapsed_ms / state.sample_interval.as_millis().max(1) as u64;
                     if state.last_clock_key != Some(key) {
