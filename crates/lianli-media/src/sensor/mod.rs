@@ -439,13 +439,19 @@ impl SensorAsset {
     }
 
     fn displayed_value(&self) -> f32 {
-        let reading = self.read_value();
-        self.smoother.lock().advance(reading, Instant::now())
+        self.displayed_value_at(Instant::now())
     }
 
-    fn read_value(&self) -> f32 {
+    fn displayed_value_at(&self, now: Instant) -> f32 {
+        match self.read_value() {
+            Some(reading) => self.smoother.lock().advance(reading, now),
+            None => 0.0,
+        }
+    }
+
+    fn read_value(&self) -> Option<f32> {
         match &self.source {
-            SensorSource::Constant(value) => *value,
+            SensorSource::Constant(value) => Some(*value),
             SensorSource::Resolved(resolved) => self.held_reading.lock().update(
                 lianli_shared::sensors::read_sensor_value(resolved),
                 &self.label,
@@ -458,15 +464,15 @@ impl SensorAsset {
 /// across a suspend and return on their own.
 #[derive(Debug, Default)]
 struct HeldReading {
-    value: f32,
+    value: Option<f32>,
     failed: bool,
 }
 
 impl HeldReading {
-    fn update(&mut self, reading: anyhow::Result<f32>, label: &str) -> f32 {
+    fn update(&mut self, reading: anyhow::Result<f32>, label: &str) -> Option<f32> {
         match reading {
             Ok(value) => {
-                self.value = value;
+                self.value = Some(value);
                 self.failed = false;
             }
             Err(error) => {
@@ -558,29 +564,58 @@ mod tests {
         assert!(asset.render_frame(false).unwrap().is_none());
     }
 
-    #[test]
-    fn smoothed_gauge_eases_toward_a_new_reading_instead_of_jumping() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("sensor");
-        std::fs::write(&path, "20").unwrap();
+    fn smoothed_sysfs_asset(path: &Path, smoothing_ms: u32) -> SensorAsset {
         let descriptor = serde_json::from_value(serde_json::json!({
             "label": "CPU", "unit": "°C", "source": {"type": "constant", "value": 0.0},
-            "smoothing_ms": 10_000
+            "smoothing_ms": smoothing_ms
         }))
         .unwrap();
         let asset =
             SensorAsset::new(&descriptor, 0.0, &ScreenInfo::TLLCD, &[], None, 1000).unwrap();
         let mut asset = Arc::try_unwrap(asset).unwrap();
         asset.source = SensorSource::Resolved(lianli_shared::sensors::ResolvedSensor::SysfsFile {
-            path: path.clone(),
+            path: path.to_path_buf(),
             divider: 1,
         });
+        asset
+    }
 
-        assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(asset.previous_frame.lock().text, "20");
+    fn assert_near(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn smoothed_gauge_eases_toward_a_new_reading_instead_of_jumping() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        std::fs::write(&path, "20").unwrap();
+        let asset = smoothed_sysfs_asset(&path, 10_000);
+        let start = Instant::now();
+
+        assert_near(asset.displayed_value_at(start), 20.0);
         std::fs::write(&path, "90").unwrap();
-        assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(asset.previous_frame.lock().text, "20");
+        assert_near(
+            asset.displayed_value_at(start + Duration::from_secs(1)),
+            26.66,
+        );
+    }
+
+    #[test]
+    fn first_successful_reading_after_failed_reads_is_shown_without_easing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        let asset = smoothed_sysfs_asset(&path, 10_000);
+        let start = Instant::now();
+
+        assert_near(asset.displayed_value_at(start), 0.0);
+        std::fs::write(&path, "55").unwrap();
+        assert_near(
+            asset.displayed_value_at(start + Duration::from_secs(1)),
+            55.0,
+        );
     }
 
     #[test]
