@@ -383,6 +383,7 @@ pub(super) fn draw_widget(
             video_widget::draw(&mut sub, state, *opacity);
         }
         WidgetKind::ClockDigital {
+            flip,
             format,
             font,
             font_size,
@@ -401,6 +402,7 @@ pub(super) fn draw_widget(
                 ww,
                 wh,
                 *letter_spacing * uniform_scale,
+                *flip,
             );
         }
         WidgetKind::ClockAnalog {

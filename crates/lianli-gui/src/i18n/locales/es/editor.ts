@@ -106,6 +106,7 @@ const messages: typeof en = {
       color: "Color",
       align: "Alineación",
       letterSpacing: "Espaciado entre letras",
+      flipDigits: "Voltear dígitos",
       source: "Fuente de datos",
       format: "Formato",
       unit: "Unidad",

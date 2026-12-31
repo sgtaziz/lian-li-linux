@@ -253,6 +253,8 @@ pub enum WidgetKind {
         axis_label_padding: f32,
     },
     ClockDigital {
+        #[serde(default)]
+        flip: bool,
         #[serde(default = "default_clock_format")]
         format: String,
         #[serde(default)]
