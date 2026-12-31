@@ -77,6 +77,7 @@ fn main() -> Result<()> {
     let asset = CustomAsset::new(&template, 0.0, &screen, &[], false, 30.0, false)
         .map_err(|e| anyhow!("building custom asset: {e}"))?;
     asset.seed_preview_history();
+    asset.settle_preview_motion();
     let frame = asset
         .render_frame(true)
         .map_err(|e| anyhow!("rendering frame: {e}"))?
@@ -119,6 +120,11 @@ fn mock_value_for_widget(widget: &Widget) -> f32 {
             }
             SensorCategory::MemUsed => 16.0,
             SensorCategory::MemFree => 16.0,
+            SensorCategory::MemTotal => 32.0,
+            SensorCategory::CpuBusyCores => 3.0,
+            SensorCategory::DiskFree => 62.0,
+            SensorCategory::CoolantTemp => 32.0,
+            SensorCategory::PumpSpeed => 2800.0,
             SensorCategory::GpuMemUsage => 50.0,
             SensorCategory::GpuMemFree => 2048.0,
             SensorCategory::GpuMemTotal => 8192.0,

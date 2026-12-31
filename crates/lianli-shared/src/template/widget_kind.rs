@@ -317,6 +317,97 @@ pub enum WidgetKind {
         #[serde(default = "default_clock_hub_radius")]
         hub_radius: f32,
     },
+    /// A fading "comet" that runs along a rounded-rectangle track, like a
+    /// motorcycle tachometer. The track is the widget box inset by half the
+    /// thickness; angles follow `RadialGauge` (0° right, positive clockwise).
+    CometGauge {
+        source: SensorSourceConfig,
+        #[serde(default = "default_value_min")]
+        value_min: f32,
+        #[serde(default = "default_value_max")]
+        value_max: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+        /// Space between the widget box and the track's outer edge, so the
+        /// glow has room to spread.
+        #[serde(default)]
+        inset: f32,
+        #[serde(default = "default_comet_thickness")]
+        thickness: f32,
+        /// Radius of the track's outer edge at the corners.
+        #[serde(default = "default_comet_corner_radius")]
+        corner_radius: f32,
+        /// Length of the tail as a percentage of the whole scale.
+        #[serde(default = "default_comet_tail_length")]
+        tail_length: f32,
+        /// Tail colours from the head (position 0) to the end of the tail (100).
+        #[serde(default = "default_comet_stops")]
+        gradient_stops: Vec<GradientStop>,
+        #[serde(with = "super::rgba_serde", default = "default_comet_head_color")]
+        head_color: [u8; 4],
+        #[serde(default = "default_comet_head_width")]
+        head_width: f32,
+        #[serde(default)]
+        glow_radius: f32,
+        #[serde(default = "default_comet_glow_strength")]
+        glow_strength: f32,
+        /// Value from which the outer edge of the track glows in `zone_color`.
+        #[serde(default)]
+        zone_start: Option<f32>,
+        #[serde(with = "super::rgba_serde", default = "default_comet_zone_color")]
+        zone_color: [u8; 4],
+        /// Full sweep played once when the template starts (0 disables it).
+        #[serde(default)]
+        intro_ms: u32,
+        /// Time constant for easing toward new readings (0 jumps straight there).
+        #[serde(default)]
+        smoothing_ms: u32,
+    },
+}
+
+fn default_comet_thickness() -> f32 {
+    24.0
+}
+
+fn default_comet_corner_radius() -> f32 {
+    48.0
+}
+
+fn default_comet_tail_length() -> f32 {
+    20.0
+}
+
+pub fn default_comet_stops() -> Vec<GradientStop> {
+    [
+        (0.0, [255, 168, 72], 255),
+        (12.0, [255, 96, 32], 247),
+        (40.0, [222, 44, 26], 217),
+        (72.0, [140, 14, 20], 128),
+        (100.0, [60, 4, 8], 0),
+    ]
+    .into_iter()
+    .map(|(position, color, alpha)| GradientStop {
+        position,
+        color,
+        alpha,
+    })
+    .collect()
+}
+
+fn default_comet_head_color() -> [u8; 4] {
+    [255, 255, 255, 255]
+}
+
+fn default_comet_head_width() -> f32 {
+    2.6
+}
+
+fn default_comet_glow_strength() -> f32 {
+    0.45
+}
+
+fn default_comet_zone_color() -> [u8; 4] {
+    [232, 38, 43, 255]
 }
 
 fn default_value_format() -> String {
@@ -529,6 +620,67 @@ impl WidgetKind {
         }
     }
 
+    /// Checks the settings a widget needs to be drawable at all.
+    pub fn validate(&self) -> Result<(), String> {
+        let Self::CometGauge {
+            value_min,
+            value_max,
+            sweep_angle,
+            inset,
+            thickness,
+            corner_radius,
+            tail_length,
+            gradient_stops,
+            head_width,
+            glow_radius,
+            glow_strength,
+            intro_ms,
+            smoothing_ms,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let finite = |v: &f32| v.is_finite();
+        if !(finite(value_min) && finite(value_max) && value_max > value_min) {
+            return Err("value_max must be greater than value_min".into());
+        }
+        if !(finite(sweep_angle) && *sweep_angle != 0.0 && sweep_angle.abs() <= 360.0) {
+            return Err("sweep_angle must be non-zero and within ±360".into());
+        }
+        if !(finite(inset) && *inset >= 0.0) {
+            return Err("inset must not be negative".into());
+        }
+        if !(finite(thickness) && *thickness > 0.0) {
+            return Err("thickness must be positive".into());
+        }
+        if !(finite(corner_radius) && *corner_radius >= 0.0) {
+            return Err("corner_radius must not be negative".into());
+        }
+        if !(finite(tail_length) && *tail_length > 0.0 && *tail_length <= 100.0) {
+            return Err("tail_length must be in (0, 100]".into());
+        }
+        if gradient_stops.is_empty() {
+            return Err("gradient_stops must not be empty".into());
+        }
+        if !(finite(head_width) && *head_width >= 0.0) {
+            return Err("head_width must not be negative".into());
+        }
+        if !(finite(glow_radius) && *glow_radius >= 0.0) {
+            return Err("glow_radius must not be negative".into());
+        }
+        if !(finite(glow_strength) && *glow_strength >= 0.0) {
+            return Err("glow_strength must not be negative".into());
+        }
+        if *intro_ms > 10_000 {
+            return Err("intro_ms must be at most 10000".into());
+        }
+        if *smoothing_ms > 60_000 {
+            return Err("smoothing_ms must be at most 60000".into());
+        }
+        Ok(())
+    }
+
     pub fn kind_id(&self) -> &'static str {
         match self {
             Self::Label { .. } => "label",
@@ -543,6 +695,7 @@ impl WidgetKind {
             Self::ClockDigital { .. } => "clock_digital",
             Self::ClockAnalog { .. } => "clock_analog",
             Self::Sparkline { .. } => "sparkline",
+            Self::CometGauge { .. } => "comet_gauge",
         }
     }
 
@@ -564,6 +717,7 @@ impl WidgetKind {
             "clock_digital" => "Clock (Digital)",
             "clock_analog" => "Clock (Analog)",
             "sparkline" => "Sparkline",
+            "comet_gauge" => "Comet Gauge",
             _ => "Widget",
         }
     }
@@ -589,6 +743,7 @@ impl WidgetKind {
             "clock_digital",
             "clock_analog",
             "sparkline",
+            "comet_gauge",
         ]
     }
 
@@ -599,7 +754,8 @@ impl WidgetKind {
             | Self::VerticalBar { source, .. }
             | Self::HorizontalBar { source, .. }
             | Self::Speedometer { source, .. }
-            | Self::Sparkline { source, .. } => Some(source),
+            | Self::Sparkline { source, .. }
+            | Self::CometGauge { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -611,7 +767,8 @@ impl WidgetKind {
             | Self::VerticalBar { source, .. }
             | Self::HorizontalBar { source, .. }
             | Self::Speedometer { source, .. }
-            | Self::Sparkline { source, .. } => Some(source),
+            | Self::Sparkline { source, .. }
+            | Self::CometGauge { source, .. } => Some(source),
             _ => None,
         }
     }

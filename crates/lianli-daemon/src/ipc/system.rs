@@ -109,6 +109,12 @@ pub fn daemon_info(state: &SharedState) -> IpcResponse {
 }
 
 pub fn list_sensors(state: &SharedState) -> IpcResponse {
+    IpcResponse::ok(sensors_with_aio_telemetry(state))
+}
+
+/// Host sensors plus the coolant and pump readings that AIO devices report
+/// to the daemon, which `enumerate_sensors` cannot see.
+pub fn sensors_with_aio_telemetry(state: &SharedState) -> Vec<lianli_shared::sensors::SensorInfo> {
     use lianli_shared::sensors::{SensorInfo, SensorSource, Unit};
     let mut sensors = lianli_shared::sensors::enumerate_sensors();
     let ipc_state = state.lock();
@@ -120,7 +126,9 @@ pub fn list_sensors(state: &SharedState) -> IpcResponse {
             .map_or(device_id, |d| d.name.as_str());
         format!("{name} ({kind})")
     };
-    for (device_id, temp) in &ipc_state.telemetry.coolant_temps {
+    let mut coolant_temps: Vec<_> = ipc_state.telemetry.coolant_temps.iter().collect();
+    coolant_temps.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (device_id, temp) in coolant_temps {
         sensors.push(SensorInfo {
             source: SensorSource::WirelessCoolant {
                 device_id: device_id.clone(),
@@ -132,7 +140,9 @@ pub fn list_sensors(state: &SharedState) -> IpcResponse {
             current_value: Some(*temp),
         });
     }
-    for (device_id, rpm) in &ipc_state.telemetry.pump_rpms {
+    let mut pump_rpms: Vec<_> = ipc_state.telemetry.pump_rpms.iter().collect();
+    pump_rpms.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (device_id, rpm) in pump_rpms {
         sensors.push(SensorInfo {
             source: SensorSource::AioPump {
                 device_id: device_id.clone(),
@@ -144,10 +154,10 @@ pub fn list_sensors(state: &SharedState) -> IpcResponse {
             current_value: Some(f32::from(*rpm)),
         });
     }
-    IpcResponse::ok(&sensors)
+    sensors
 }
 
-pub fn suggest_sensor_sources(categories: &[SensorCategory]) -> IpcResponse {
+pub fn suggest_sensor_sources(state: &SharedState, categories: &[SensorCategory]) -> IpcResponse {
     const MAX_CATEGORIES: usize = 32;
     if categories.len() > MAX_CATEGORIES {
         return IpcResponse::error_ui(
@@ -155,7 +165,7 @@ pub fn suggest_sensor_sources(categories: &[SensorCategory]) -> IpcResponse {
             UiMessage::new("daemon.sensors.tooManyCategories").param("limit", MAX_CATEGORIES),
         );
     }
-    let sensors = lianli_shared::sensors::enumerate_sensors();
+    let sensors = sensors_with_aio_telemetry(state);
     let suggestions: Vec<_> = categories
         .iter()
         .map(|category| lianli_shared::sensors::pick_source_for_category(*category, &sensors))

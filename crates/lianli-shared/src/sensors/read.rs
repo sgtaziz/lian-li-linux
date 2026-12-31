@@ -80,6 +80,13 @@ pub fn read_sensor_value(resolved: &ResolvedSensor) -> anyhow::Result<f32> {
                     .map_err(|e| anyhow::anyhow!("reading /proc/meminfo: {e}"))?;
                 Ok(extract_mem_value(&content, "MemAvailable:").unwrap_or(0.0) / *divider as f32)
             }
+            SensorSource::MemTotal => {
+                let content = std::fs::read_to_string("/proc/meminfo")
+                    .map_err(|e| anyhow::anyhow!("reading /proc/meminfo: {e}"))?;
+                Ok(extract_mem_value(&content, "MemTotal:").unwrap_or(0.0) / *divider as f32)
+            }
+            SensorSource::CpuBusyCores => Ok(busy_cores(&SysSensor::get_core_usage()) as f32),
+            SensorSource::DiskFree { path } => disk_free_percent(path),
             _ => anyhow::bail!("unexpected virtual sensor source"),
         },
         ResolvedSensor::NvidiaGpu { index, metric } => {
@@ -278,4 +285,64 @@ fn extract_mem_value(input: &str, target: &str) -> Option<f32> {
     let line = input.lines().find(|l| l.starts_with(target))?;
     let parts: Vec<&str> = line.split_whitespace().collect();
     parts.get(1)?.parse::<f32>().ok()
+}
+
+/// Per-core usage is stored in hundredths of a percent.
+const BUSY_CORE_MIN_USAGE: u32 = 50 * 100;
+
+fn busy_cores(per_core_usage: &[u32]) -> usize {
+    per_core_usage
+        .iter()
+        .filter(|&&usage| usage >= BUSY_CORE_MIN_USAGE)
+        .count()
+}
+
+fn disk_free_percent(path: &str) -> anyhow::Result<f32> {
+    let c_path = std::ffi::CString::new(path)?;
+    let mut statistics = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(c_path.as_ptr(), statistics.as_mut_ptr()) } != 0 {
+        return Err(anyhow::anyhow!(
+            "reading free space of {path}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let statistics = unsafe { statistics.assume_init() };
+    free_space_percent(statistics.f_blocks, statistics.f_bfree, statistics.f_bavail)
+        .ok_or_else(|| anyhow::anyhow!("{path} reports no usable blocks"))
+}
+
+/// Matches `df`: blocks reserved for root count as neither used nor available.
+fn free_space_percent(blocks: u64, free: u64, available: u64) -> Option<f32> {
+    let used = blocks.saturating_sub(free);
+    let usable = used.saturating_add(available);
+    (usable > 0).then(|| (available as f64 * 100.0 / usable as f64) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_cores_counts_cores_at_or_above_half_load() {
+        assert_eq!(busy_cores(&[0, 4_999, 5_000, 10_000]), 2);
+        assert_eq!(busy_cores(&[]), 0);
+    }
+
+    #[test]
+    fn free_space_leaves_root_reserved_blocks_out_like_df() {
+        let percent = free_space_percent(1_000, 400, 350).unwrap();
+        assert!((percent - 350.0 / 950.0 * 100.0).abs() < 1e-4, "{percent}");
+    }
+
+    #[test]
+    fn free_space_is_unknown_without_usable_blocks() {
+        assert_eq!(free_space_percent(0, 0, 0), None);
+        assert_eq!(free_space_percent(10, 10, 0), None);
+    }
+
+    #[test]
+    fn free_space_reads_the_root_filesystem() {
+        let percent = disk_free_percent("/").unwrap();
+        assert!((0.0..=100.0).contains(&percent), "{percent}");
+    }
 }

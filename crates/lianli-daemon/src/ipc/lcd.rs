@@ -246,6 +246,7 @@ pub fn render_template_preview(
     ) {
         Ok(asset) => {
             asset.seed_preview_history();
+            asset.settle_preview_motion();
             match asset.render_frame(true) {
                 Ok(Some(frame)) => IpcResponse::ok(serde_json::json!({
                     "jpeg_base64": super::server::base64_encode(&frame.data),

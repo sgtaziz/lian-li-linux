@@ -413,7 +413,7 @@ fn handle_request(
         IpcRequest::GetInstallationHealth => super::installation::check(state),
         IpcRequest::ListSensors => super::system::list_sensors(state),
         IpcRequest::SuggestSensorSources { categories } => {
-            super::system::suggest_sensor_sources(&categories)
+            super::system::suggest_sensor_sources(state, &categories)
         }
         IpcRequest::ListPwmHeaders => super::system::list_pwm_headers(),
         IpcRequest::ListDevices => super::system::list_devices(state),

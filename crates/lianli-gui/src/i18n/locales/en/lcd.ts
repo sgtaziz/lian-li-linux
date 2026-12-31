@@ -173,6 +173,7 @@ export default {
     label: "Label",
     unit: "Unit",
     decimalPlaces: "Decimal places",
+    smoothing: "Value smoothing (ms)",
     font: "Font",
     colorsSection: "Colors and ranges",
     textColor: "Text color",

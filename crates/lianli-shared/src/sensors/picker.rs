@@ -129,7 +129,30 @@ pub fn pick_source_for_category(
         SensorCategory::DiskWrite => {
             root_disk_device().map(|device| SensorSourceConfig::DiskWrite { device })
         }
+        SensorCategory::CpuBusyCores => Some(SensorSourceConfig::CpuBusyCores),
+        SensorCategory::MemTotal => Some(SensorSourceConfig::MemTotal),
+        SensorCategory::DiskFree => Some(SensorSourceConfig::DiskFree {
+            path: super::enumerate::ROOT_PATH.to_string(),
+        }),
+        SensorCategory::CoolantTemp => first_listed(sensors, |source| {
+            matches!(source, SensorSource::WirelessCoolant { .. })
+        }),
+        SensorCategory::PumpSpeed => first_listed(sensors, |source| {
+            matches!(source, SensorSource::AioPump { .. })
+        }),
     }
+}
+
+/// AIO coolant and pump entries come from daemon telemetry, so they are only
+/// present in sensor lists the daemon builds.
+fn first_listed(
+    sensors: &[SensorInfo],
+    matches: impl Fn(&SensorSource) -> bool,
+) -> Option<SensorSourceConfig> {
+    sensors
+        .iter()
+        .find(|s| matches(&s.source))
+        .map(|s| source_to_config(s.source.clone()))
 }
 
 pub fn infer_sensor_category(source: &SensorSourceConfig) -> Option<SensorCategory> {
@@ -185,10 +208,14 @@ pub fn infer_sensor_category(source: &SensorSourceConfig) -> Option<SensorCatego
         SensorSourceConfig::NetworkTx { .. } => Some(SensorCategory::NetworkTx),
         SensorSourceConfig::DiskRead { .. } => Some(SensorCategory::DiskRead),
         SensorSourceConfig::DiskWrite { .. } => Some(SensorCategory::DiskWrite),
-        SensorSourceConfig::Command { .. }
-        | SensorSourceConfig::Constant { .. }
-        | SensorSourceConfig::WirelessCoolant { .. }
-        | SensorSourceConfig::AioPump { .. } => None,
+        SensorSourceConfig::CpuBusyCores => Some(SensorCategory::CpuBusyCores),
+        SensorSourceConfig::MemTotal => Some(SensorCategory::MemTotal),
+        SensorSourceConfig::DiskFree { path } => {
+            (path == super::enumerate::ROOT_PATH).then_some(SensorCategory::DiskFree)
+        }
+        SensorSourceConfig::WirelessCoolant { .. } => Some(SensorCategory::CoolantTemp),
+        SensorSourceConfig::AioPump { .. } => Some(SensorCategory::PumpSpeed),
+        SensorSourceConfig::Command { .. } | SensorSourceConfig::Constant { .. } => None,
     }
 }
 
@@ -214,9 +241,12 @@ fn source_to_config(source: SensorSource) -> SensorSourceConfig {
         }
         SensorSource::AioPump { device_id } => SensorSourceConfig::AioPump { device_id },
         SensorSource::CpuUsage => SensorSourceConfig::CpuUsage,
+        SensorSource::CpuBusyCores => SensorSourceConfig::CpuBusyCores,
         SensorSource::MemUsage => SensorSourceConfig::MemUsage,
         SensorSource::MemUsed => SensorSourceConfig::MemUsed,
         SensorSource::MemFree => SensorSourceConfig::MemFree,
+        SensorSource::MemTotal => SensorSourceConfig::MemTotal,
+        SensorSource::DiskFree { path } => SensorSourceConfig::DiskFree { path },
         SensorSource::NetworkRate { iface, direction } => match direction {
             NetDirection::Rx => SensorSourceConfig::NetworkRx { iface },
             NetDirection::Tx => SensorSourceConfig::NetworkTx { iface },
@@ -265,5 +295,93 @@ fn root_disk_device() -> Option<String> {
         Some(partition)
     } else {
         Some(parent_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(source: SensorSource, unit: Unit) -> SensorInfo {
+        SensorInfo {
+            source,
+            sensor_name: None,
+            display_name: None,
+            divider: 1,
+            unit,
+            current_value: Some(1.0),
+        }
+    }
+
+    fn aio(device_id: &str) -> [SensorInfo; 2] {
+        [
+            listed(
+                SensorSource::WirelessCoolant {
+                    device_id: device_id.into(),
+                },
+                Unit::C,
+            ),
+            listed(
+                SensorSource::AioPump {
+                    device_id: device_id.into(),
+                },
+                Unit::RPM,
+            ),
+        ]
+    }
+
+    #[test]
+    fn aio_categories_bind_to_the_first_listed_aio() {
+        let sensors: Vec<_> = aio("hid:1cbe:a034:1-10")
+            .into_iter()
+            .chain(aio("hid:1cbe:a034:3-2"))
+            .collect();
+        assert!(matches!(
+            pick_source_for_category(SensorCategory::CoolantTemp, &sensors),
+            Some(SensorSourceConfig::WirelessCoolant { device_id }) if device_id == "hid:1cbe:a034:1-10"
+        ));
+        assert!(matches!(
+            pick_source_for_category(SensorCategory::PumpSpeed, &sensors),
+            Some(SensorSourceConfig::AioPump { device_id }) if device_id == "hid:1cbe:a034:1-10"
+        ));
+    }
+
+    #[test]
+    fn aio_categories_stay_unbound_without_an_aio() {
+        let sensors = [listed(SensorSource::CpuUsage, Unit::PERCENT)];
+        assert!(pick_source_for_category(SensorCategory::CoolantTemp, &sensors).is_none());
+        assert!(pick_source_for_category(SensorCategory::PumpSpeed, &sensors).is_none());
+    }
+
+    #[test]
+    fn aio_sources_export_as_portable_categories() {
+        let coolant = SensorSourceConfig::WirelessCoolant {
+            device_id: "hid:1cbe:a034:1-10".into(),
+        };
+        let pump = SensorSourceConfig::AioPump {
+            device_id: "hid:1cbe:a034:1-10".into(),
+        };
+        assert_eq!(
+            infer_sensor_category(&coolant),
+            Some(SensorCategory::CoolantTemp)
+        );
+        assert_eq!(
+            infer_sensor_category(&pump),
+            Some(SensorCategory::PumpSpeed)
+        );
+    }
+
+    #[test]
+    fn only_root_free_space_is_portable() {
+        let root = SensorSourceConfig::DiskFree { path: "/".into() };
+        let home = SensorSourceConfig::DiskFree {
+            path: "/home".into(),
+        };
+        assert_eq!(infer_sensor_category(&root), Some(SensorCategory::DiskFree));
+        assert_eq!(infer_sensor_category(&home), None);
+        assert!(matches!(
+            pick_source_for_category(SensorCategory::DiskFree, &[]),
+            Some(SensorSourceConfig::DiskFree { path }) if path == "/"
+        ));
     }
 }

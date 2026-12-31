@@ -1,5 +1,6 @@
 mod bitmap_glyphs;
 mod gauge;
+pub(crate) mod smoothing;
 mod text;
 
 use crate::common::{
@@ -13,10 +14,11 @@ use lianli_shared::media::{SensorDescriptor, SensorRange, SensorSourceConfig};
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::sensors::SensorInfo;
 use parking_lot::Mutex;
+use smoothing::ValueSmoother;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use text::{draw_sensor_text_fallback, draw_sensor_text_ttf, TextRenderParams};
 use tracing::warn;
 
@@ -53,8 +55,9 @@ pub struct SensorAsset {
     screen: ScreenInfo,
     render_width: u32,
     render_height: u32,
-    previous_value: Mutex<String>,
+    previous_frame: Mutex<FrameKey>,
     held_reading: Mutex<HeldReading>,
+    smoother: Mutex<ValueSmoother>,
     frame_index: AtomicUsize,
     quality_memo: JpegQualityMemo,
     _retained_budget: crate::resource_budget::RetainedBudget,
@@ -154,13 +157,16 @@ impl SensorAsset {
             | SensorSourceConfig::WirelessCoolant { .. }
             | SensorSourceConfig::AioPump { .. }
             | SensorSourceConfig::CpuUsage
+            | SensorSourceConfig::CpuBusyCores
             | SensorSourceConfig::MemUsage
             | SensorSourceConfig::MemUsed
             | SensorSourceConfig::MemFree
+            | SensorSourceConfig::MemTotal
             | SensorSourceConfig::NetworkRx { .. }
             | SensorSourceConfig::NetworkTx { .. }
             | SensorSourceConfig::DiskRead { .. }
-            | SensorSourceConfig::DiskWrite { .. } => {
+            | SensorSourceConfig::DiskWrite { .. }
+            | SensorSourceConfig::DiskFree { .. } => {
                 let sensor_source = descriptor.source.to_sensor_source();
                 let sensor_info = sensors.iter().find(|s| s.source == sensor_source);
                 let divider = sensor_info.map_or(1, |s| s.divider);
@@ -197,6 +203,7 @@ impl SensorAsset {
         };
 
         let update_interval = Duration::from_millis(update_interval_ms.clamp(100, 10_000));
+        let smoothing = Duration::from_millis(u64::from(descriptor.smoothing_ms.min(10_000)));
         let max_radius = ((rw.min(rh) as f32 / 2.0) - 6.0).max(20.0);
         let gauge_outer_radius = descriptor.gauge_outer_radius.clamp(20.0, max_radius);
         let gauge_thickness = descriptor
@@ -233,8 +240,9 @@ impl SensorAsset {
             screen: *screen,
             render_width: rw,
             render_height: rh,
-            previous_value: Mutex::new("N/A".into()),
+            previous_frame: Mutex::default(),
             held_reading: Mutex::default(),
+            smoother: Mutex::new(ValueSmoother::new(smoothing)),
             frame_index: 1.into(),
             quality_memo: JpegQualityMemo::default(),
             _retained_budget: retained_budget,
@@ -249,7 +257,7 @@ impl SensorAsset {
     /// previous frame and `force` is false. Returns `Ok(None)` when skipped.
     pub fn render_frame(&self, force: bool) -> Result<Option<FrameInfo>, MediaError> {
         let text_work = crate::text_work::FrameTextWork::begin();
-        let reading = self.read_value();
+        let reading = self.displayed_value();
         let value_text = self.format_value(reading);
         let value = if reading.is_finite() {
             reading.clamp(0.0, 100.0)
@@ -257,12 +265,16 @@ impl SensorAsset {
             0.0
         };
 
-        let mut prev = self.previous_value.lock();
-        if value_text == *prev && !force {
+        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
+        let key = FrameKey {
+            text: value_text,
+            color: gauge_color,
+        };
+        let mut prev = self.previous_frame.lock();
+        if key == *prev && !force {
             return Ok(None);
         }
 
-        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
         let w = self.render_width;
         let h = self.render_height;
 
@@ -297,7 +309,7 @@ impl SensorAsset {
             value_offset: self.value_offset,
             unit_offset: self.unit_offset,
             label_offset: self.label_offset,
-            value_text: &value_text,
+            value_text: &key.text,
         };
 
         if let Some(font) = &self.font {
@@ -307,7 +319,7 @@ impl SensorAsset {
         }
 
         text_work.check()?;
-        *prev = value_text;
+        *prev = key;
 
         let oriented = apply_orientation(image, self.orientation);
         let data = encode_jpeg_with(oriented, &self.screen, &self.quality_memo)?;
@@ -319,7 +331,7 @@ impl SensorAsset {
 
     pub fn render_frame_rgba(&self, force: bool) -> Result<Option<RgbaImage>, MediaError> {
         let text_work = crate::text_work::FrameTextWork::begin();
-        let reading = self.read_value();
+        let reading = self.displayed_value();
         let value_text = self.format_value(reading);
         let value = if reading.is_finite() {
             reading.clamp(0.0, 100.0)
@@ -327,12 +339,16 @@ impl SensorAsset {
             0.0
         };
 
-        let mut prev = self.previous_value.lock();
-        if value_text == *prev && !force {
+        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
+        let key = FrameKey {
+            text: value_text,
+            color: gauge_color,
+        };
+        let mut prev = self.previous_frame.lock();
+        if key == *prev && !force {
             return Ok(None);
         }
 
-        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
         let w = self.render_width;
         let h = self.render_height;
 
@@ -367,7 +383,7 @@ impl SensorAsset {
             value_offset: self.value_offset,
             unit_offset: self.unit_offset,
             label_offset: self.label_offset,
-            value_text: &value_text,
+            value_text: &key.text,
         };
 
         if let Some(font) = &self.font {
@@ -377,7 +393,7 @@ impl SensorAsset {
         }
 
         text_work.check()?;
-        *prev = value_text;
+        *prev = key;
 
         let oriented = apply_orientation(image, self.orientation);
         let (ow, oh) = oriented.dimensions();
@@ -425,9 +441,20 @@ impl SensorAsset {
         self.ranges.last().map(|(_, c)| *c).unwrap_or([0, 200, 0])
     }
 
-    fn read_value(&self) -> f32 {
+    fn displayed_value(&self) -> f32 {
+        self.displayed_value_at(Instant::now())
+    }
+
+    fn displayed_value_at(&self, now: Instant) -> f32 {
+        match self.read_value() {
+            Some(reading) => self.smoother.lock().advance(reading, now),
+            None => 0.0,
+        }
+    }
+
+    fn read_value(&self) -> Option<f32> {
         match &self.source {
-            SensorSource::Constant(value) => *value,
+            SensorSource::Constant(value) => Some(*value),
             SensorSource::Resolved(resolved) => self.held_reading.lock().update(
                 lianli_shared::sensors::read_sensor_value(resolved),
                 &self.label,
@@ -440,15 +467,15 @@ impl SensorAsset {
 /// across a suspend and return on their own.
 #[derive(Debug, Default)]
 struct HeldReading {
-    value: f32,
+    value: Option<f32>,
     failed: bool,
 }
 
 impl HeldReading {
-    fn update(&mut self, reading: anyhow::Result<f32>, label: &str) -> f32 {
+    fn update(&mut self, reading: anyhow::Result<f32>, label: &str) -> Option<f32> {
         match reading {
             Ok(value) => {
-                self.value = value;
+                self.value = Some(value);
                 self.failed = false;
             }
             Err(error) => {
@@ -459,6 +486,12 @@ impl HeldReading {
         }
         self.value
     }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct FrameKey {
+    text: String,
+    color: [u8; 3],
 }
 
 #[derive(Debug)]
@@ -490,7 +523,7 @@ mod tests {
     fn displayed_value_is_not_limited_to_gauge_range() {
         let asset = asset_reading(512.4);
         assert!(asset.render_frame(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "512");
+        assert_eq!(asset.previous_frame.lock().text, "512");
     }
 
     #[test]
@@ -504,23 +537,94 @@ mod tests {
         });
 
         assert!(asset.render_frame(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "0");
+        assert_eq!(asset.previous_frame.lock().text, "0");
         std::fs::write(&path, "42").unwrap();
         assert!(asset.render_frame(false).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "42");
+        assert_eq!(asset.previous_frame.lock().text, "42");
         std::fs::remove_file(&path).unwrap();
         assert!(asset.render_frame(false).unwrap().is_none());
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "42");
+        assert_eq!(asset.previous_frame.lock().text, "42");
         std::fs::write(&path, "55").unwrap();
         assert!(asset.render_frame(false).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "55");
+        assert_eq!(asset.previous_frame.lock().text, "55");
+    }
+
+    #[test]
+    fn range_color_change_renders_a_frame_even_when_the_text_is_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        let mut asset = asset_reading(0.0);
+        asset.source = SensorSource::Resolved(lianli_shared::sensors::ResolvedSensor::SysfsFile {
+            path: path.clone(),
+            divider: 10,
+        });
+
+        std::fs::write(&path, "796").unwrap();
+        assert!(asset.render_frame(true).unwrap().is_some());
+        std::fs::write(&path, "801").unwrap();
+        assert!(asset.render_frame(false).unwrap().is_some());
+        assert!(asset.render_frame(false).unwrap().is_none());
+    }
+
+    fn smoothed_sysfs_asset(path: &Path, smoothing_ms: u32) -> SensorAsset {
+        let descriptor = serde_json::from_value(serde_json::json!({
+            "label": "CPU", "unit": "°C", "source": {"type": "constant", "value": 0.0},
+            "smoothing_ms": smoothing_ms
+        }))
+        .unwrap();
+        let asset =
+            SensorAsset::new(&descriptor, 0.0, &ScreenInfo::TLLCD, &[], None, 1000).unwrap();
+        let mut asset = Arc::try_unwrap(asset).unwrap();
+        asset.source = SensorSource::Resolved(lianli_shared::sensors::ResolvedSensor::SysfsFile {
+            path: path.to_path_buf(),
+            divider: 1,
+        });
+        asset
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn smoothed_gauge_eases_toward_a_new_reading_instead_of_jumping() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        std::fs::write(&path, "20").unwrap();
+        let asset = smoothed_sysfs_asset(&path, 10_000);
+        let start = Instant::now();
+
+        assert_near(asset.displayed_value_at(start), 20.0);
+        std::fs::write(&path, "90").unwrap();
+        assert_near(
+            asset.displayed_value_at(start + Duration::from_secs(1)),
+            26.66,
+        );
+    }
+
+    #[test]
+    fn first_successful_reading_after_failed_reads_is_shown_without_easing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        let asset = smoothed_sysfs_asset(&path, 10_000);
+        let start = Instant::now();
+
+        assert_near(asset.displayed_value_at(start), 0.0);
+        std::fs::write(&path, "55").unwrap();
+        assert_near(
+            asset.displayed_value_at(start + Duration::from_secs(1)),
+            55.0,
+        );
     }
 
     #[test]
     fn non_finite_reading_renders_placeholder() {
         let asset = asset_reading(f32::NAN);
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "-");
+        assert_eq!(asset.previous_frame.lock().text, "-");
     }
 }

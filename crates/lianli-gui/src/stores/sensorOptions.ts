@@ -85,6 +85,11 @@ const GAUGE_LABELS: Record<string, string> = {
   network_tx: "Net TX",
   disk_read: "Disk Read",
   disk_write: "Disk Write",
+  cpu_busy_cores: "Busy Cores",
+  mem_total: "RAM Total",
+  disk_free: "Disk Free",
+  coolant_temp: "Coolant",
+  pump_speed: "Pump",
 };
 
 const MAX_GAUGE_LABEL_LENGTH = 16;
@@ -98,7 +103,7 @@ export function gaugeTextForSource(
   if (!sensor) return null;
   const category = inferSensorCategory(cfg);
   const fallback = sensor.sensor_name?.sensor_name ?? sensor.display_name ?? "";
-  const label = (category ? GAUGE_LABELS[category] : cfg.type === "aio_pump" ? "Pump" : undefined) ?? fallback;
+  const label = (category ? GAUGE_LABELS[category] : undefined) ?? fallback;
   return {
     label: label.slice(0, MAX_GAUGE_LABEL_LENGTH),
     unit: UNIT_LABELS[sensor.unit] ?? "",
@@ -156,6 +161,11 @@ export const SENSOR_CATEGORY_LABELS: Record<SensorCategory, MessageKey> = {
   network_tx: "editor.sensorBinding.categories.networkTx",
   disk_read: "editor.sensorBinding.categories.diskRead",
   disk_write: "editor.sensorBinding.categories.diskWrite",
+  cpu_busy_cores: "editor.sensorBinding.categories.cpuBusyCores",
+  mem_total: "editor.sensorBinding.categories.memTotal",
+  disk_free: "editor.sensorBinding.categories.diskFree",
+  coolant_temp: "editor.sensorBinding.categories.coolantTemp",
+  pump_speed: "editor.sensorBinding.categories.pumpSpeed",
 };
 
 export function isSensorCategory(value: unknown): value is SensorCategory {
@@ -171,12 +181,22 @@ export function inferSensorCategory(src: SensorSourceConfig): SensorCategory | n
   switch (src.type) {
     case "cpu_usage":
       return "cpu_usage";
+    case "cpu_busy_cores":
+      return "cpu_busy_cores";
     case "mem_usage":
       return "mem_usage";
     case "mem_used":
       return "mem_used";
     case "mem_free":
       return "mem_free";
+    case "mem_total":
+      return "mem_total";
+    case "disk_free":
+      return src.path === "/" ? "disk_free" : null;
+    case "wireless_coolant":
+      return "coolant_temp";
+    case "aio_pump":
+      return "pump_speed";
     case "nvidia_gpu":
       switch (src.metric) {
         case "usage":

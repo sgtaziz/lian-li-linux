@@ -12,7 +12,7 @@ mod catalog_review;
 mod catalog_storage;
 pub mod widget_kind;
 
-pub use widget_kind::{default_gradient_stops, GradientStop, WidgetKind};
+pub use widget_kind::{default_comet_stops, default_gradient_stops, GradientStop, WidgetKind};
 
 /// Accepts both `[r,g,b]` (alpha defaults to 255) and `[r,g,b,a]` so older
 /// hand-written templates keep loading after the alpha channel was added.
@@ -191,6 +191,12 @@ impl LcdTemplate {
                     self.id, w.id
                 ));
             }
+            if let Err(error) = w.kind.validate() {
+                return Err(format!(
+                    "template '{}' widget[{i}] '{}': {error}",
+                    self.id, w.id
+                ));
+            }
             if let Some(ms) = w.update_interval_ms {
                 if !(100..=10_000).contains(&ms) {
                     return Err(format!(
@@ -331,6 +337,97 @@ mod tests {
             widget(&template, "gpu_usage").bound_sensor_source(),
             Some(SensorSourceConfig::NvidiaGpu { .. })
         ));
+    }
+
+    fn comet_template(kind: serde_json::Value) -> LcdTemplate {
+        serde_json::from_value(serde_json::json!({
+            "id": "comet", "name": "Comet", "base_width": 480, "base_height": 480,
+            "background": {"type": "color", "rgb": [0, 0, 0]},
+            "widgets": [{"id": "cpu", "x": 240, "y": 240, "width": 448, "height": 448,
+                "kind": kind}]
+        }))
+        .unwrap()
+    }
+
+    fn comet_kind(extra: serde_json::Value) -> serde_json::Value {
+        let mut kind = serde_json::json!({
+            "type": "comet_gauge", "source": {"type": "cpu_usage"},
+            "start_angle": 135.0, "sweep_angle": 225.0
+        });
+        kind.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        kind
+    }
+
+    #[test]
+    fn comet_gauge_fills_its_defaults() {
+        let kind: WidgetKind = serde_json::from_value(comet_kind(serde_json::json!({}))).unwrap();
+        assert_eq!(kind.kind_id(), "comet_gauge");
+        assert!(matches!(
+            kind.source_config(),
+            Some(SensorSourceConfig::CpuUsage)
+        ));
+        let WidgetKind::CometGauge {
+            value_min,
+            value_max,
+            thickness,
+            tail_length,
+            gradient_stops,
+            zone_start,
+            intro_ms,
+            smoothing_ms,
+            ..
+        } = kind
+        else {
+            panic!("not a comet gauge");
+        };
+        assert_eq!((value_min, value_max), (0.0, 100.0));
+        assert_eq!(thickness, 24.0);
+        assert_eq!(tail_length, 20.0);
+        assert_eq!(gradient_stops.last().map(|stop| stop.alpha), Some(0));
+        assert_eq!(zone_start, None);
+        assert_eq!((intro_ms, smoothing_ms), (0, 0));
+    }
+
+    #[test]
+    fn comet_gauge_is_found_by_its_friendly_name() {
+        assert_eq!(
+            WidgetKind::kind_id_for_friendly("Comet Gauge"),
+            Some("comet_gauge")
+        );
+    }
+
+    #[test]
+    fn comet_gauge_with_a_drawable_track_passes_validation() {
+        assert_eq!(
+            comet_template(comet_kind(serde_json::json!({}))).validate(),
+            Ok(())
+        );
+        let ram = comet_kind(serde_json::json!({"sweep_angle": -102.0, "thickness": 24.0}));
+        assert_eq!(comet_template(ram).validate(), Ok(()));
+    }
+
+    #[test]
+    fn comet_gauge_rejects_a_track_it_cannot_draw() {
+        for (extra, field) in [
+            (serde_json::json!({"sweep_angle": 0.0}), "sweep_angle"),
+            (serde_json::json!({"sweep_angle": 361.0}), "sweep_angle"),
+            (serde_json::json!({"thickness": 0.0}), "thickness"),
+            (serde_json::json!({"inset": -1.0}), "inset"),
+            (serde_json::json!({"corner_radius": -1.0}), "corner_radius"),
+            (serde_json::json!({"value_max": 0.0}), "value_max"),
+            (serde_json::json!({"tail_length": 0.0}), "tail_length"),
+            (serde_json::json!({"glow_radius": -2.0}), "glow_radius"),
+            (serde_json::json!({"intro_ms": 10_001}), "intro_ms"),
+            (serde_json::json!({"smoothing_ms": 60_001}), "smoothing_ms"),
+            (serde_json::json!({"gradient_stops": []}), "gradient_stops"),
+        ] {
+            let error = comet_template(comet_kind(extra.clone()))
+                .validate()
+                .expect_err(&format!("{extra} should be rejected"));
+            assert!(error.contains(field), "{extra}: {error}");
+        }
     }
 
     #[test]

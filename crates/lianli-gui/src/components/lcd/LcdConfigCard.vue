@@ -178,6 +178,7 @@ function ensureSensor(): SensorDescriptor {
       label_font_size: 28,
       font_path: null,
       decimal_places: 0,
+      smoothing_ms: 0,
       value_offset: 0,
       unit_offset: 60,
       label_offset: -60,
