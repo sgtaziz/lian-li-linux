@@ -157,13 +157,16 @@ impl SensorAsset {
             | SensorSourceConfig::WirelessCoolant { .. }
             | SensorSourceConfig::AioPump { .. }
             | SensorSourceConfig::CpuUsage
+            | SensorSourceConfig::CpuBusyCores
             | SensorSourceConfig::MemUsage
             | SensorSourceConfig::MemUsed
             | SensorSourceConfig::MemFree
+            | SensorSourceConfig::MemTotal
             | SensorSourceConfig::NetworkRx { .. }
             | SensorSourceConfig::NetworkTx { .. }
             | SensorSourceConfig::DiskRead { .. }
-            | SensorSourceConfig::DiskWrite { .. } => {
+            | SensorSourceConfig::DiskWrite { .. }
+            | SensorSourceConfig::DiskFree { .. } => {
                 let sensor_source = descriptor.source.to_sensor_source();
                 let sensor_info = sensors.iter().find(|s| s.source == sensor_source);
                 let divider = sensor_info.map_or(1, |s| s.divider);

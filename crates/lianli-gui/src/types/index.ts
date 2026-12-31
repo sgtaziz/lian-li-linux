@@ -238,7 +238,12 @@ export type SensorCategory =
   | "network_rx"
   | "network_tx"
   | "disk_read"
-  | "disk_write";
+  | "disk_write"
+  | "cpu_busy_cores"
+  | "mem_total"
+  | "disk_free"
+  | "coolant_temp"
+  | "pump_speed";
 
 /** A sensor per category for a catalog install; `null` leaves the category unbound. */
 export type SensorBindings = Partial<Record<SensorCategory, SensorSourceConfig | null>>;
@@ -252,13 +257,16 @@ export type SensorSourceConfig =
   | { type: "wireless_coolant"; device_id: string }
   | { type: "aio_pump"; device_id: string }
   | { type: "cpu_usage" }
+  | { type: "cpu_busy_cores" }
   | { type: "mem_usage" }
   | { type: "mem_used" }
   | { type: "mem_free" }
+  | { type: "mem_total" }
   | { type: "network_rx"; iface: string }
   | { type: "network_tx"; iface: string }
   | { type: "disk_read"; device: string }
-  | { type: "disk_write"; device: string };
+  | { type: "disk_write"; device: string }
+  | { type: "disk_free"; path: string };
 
 export interface SensorRange {
   max: number | null;
@@ -397,11 +405,14 @@ export type SensorSource =
   | { type: "wireless_coolant"; device_id: string }
   | { type: "aio_pump"; device_id: string }
   | { type: "cpu_usage" }
+  | { type: "cpu_busy_cores" }
   | { type: "mem_usage" }
   | { type: "mem_used" }
   | { type: "mem_free" }
+  | { type: "mem_total" }
   | { type: "network_rate"; iface: string; direction: "rx" | "tx" }
-  | { type: "disk_rate"; device: string; direction: "read" | "write" };
+  | { type: "disk_rate"; device: string; direction: "read" | "write" }
+  | { type: "disk_free"; path: string };
 
 export type FanSpeed = number | string;
 

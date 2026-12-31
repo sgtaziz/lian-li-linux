@@ -251,7 +251,7 @@ fn install_inner(
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/var/lib/lianli"))
     };
-    let sensors = lianli_shared::sensors::enumerate_sensors();
+    let sensors = super::system::sensors_with_aio_telemetry(state);
 
     let prepared =
         match catalog::install_template(&template, bindings, &sensors, &config_dir, || {

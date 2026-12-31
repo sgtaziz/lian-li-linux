@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex};
 pub fn resolve_sensor(source: &SensorSource, divider: usize) -> Option<ResolvedSensor> {
     match source {
         SensorSource::CpuUsage
+        | SensorSource::CpuBusyCores
         | SensorSource::MemUsage
         | SensorSource::MemUsed
-        | SensorSource::MemFree => Some(ResolvedSensor::Virtual {
+        | SensorSource::MemFree
+        | SensorSource::MemTotal
+        | SensorSource::DiskFree { .. } => Some(ResolvedSensor::Virtual {
             source: source.clone(),
             divider,
         }),

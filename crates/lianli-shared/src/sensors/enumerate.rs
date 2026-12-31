@@ -18,6 +18,8 @@ pub mod net_disk;
 pub use gpu::get_amd_gpu_names;
 pub use hwmon::{display_name, label_name, pci_id_from_path, read_pwm_header, unit_for};
 
+pub const ROOT_PATH: &str = "/";
+
 /// Enumerate every sensor the daemon knows about.
 ///
 /// Order matters for the GUI's default ordering: built-in CPU/RAM sensors first,
@@ -31,6 +33,14 @@ pub fn enumerate_sensors() -> Vec<SensorInfo> {
         unit: Unit::PERCENT,
         current_value: Some(0.0),
     }];
+    sensors.push(SensorInfo {
+        source: SensorSource::CpuBusyCores,
+        sensor_name: None,
+        display_name: Some("CPU: Busy cores".to_string()),
+        divider: 1,
+        unit: Unit::WO,
+        current_value: Some(0.0),
+    });
     sensors.push(SensorInfo {
         source: SensorSource::MemUsage,
         sensor_name: None,
@@ -53,6 +63,24 @@ pub fn enumerate_sensors() -> Vec<SensorInfo> {
         display_name: Some("RAM: Free".to_string()),
         divider: 1024 * 1024,
         unit: Unit::SIZE,
+        current_value: Some(0.0),
+    });
+    sensors.push(SensorInfo {
+        source: SensorSource::MemTotal,
+        sensor_name: None,
+        display_name: Some("RAM: Total".to_string()),
+        divider: 1024 * 1024,
+        unit: Unit::SIZE,
+        current_value: Some(0.0),
+    });
+    sensors.push(SensorInfo {
+        source: SensorSource::DiskFree {
+            path: ROOT_PATH.to_string(),
+        },
+        sensor_name: None,
+        display_name: Some("Disk: Free space (/)".to_string()),
+        divider: 1,
+        unit: Unit::PERCENT,
         current_value: Some(0.0),
     });
 

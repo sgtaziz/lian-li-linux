@@ -86,9 +86,11 @@ pub enum SensorSource {
         device_id: String,
     },
     CpuUsage,
+    CpuBusyCores,
     MemUsage,
     MemUsed,
     MemFree,
+    MemTotal,
     NetworkRate {
         iface: String,
         direction: NetDirection,
@@ -96,6 +98,9 @@ pub enum SensorSource {
     DiskRate {
         device: String,
         direction: DiskDirection,
+    },
+    DiskFree {
+        path: String,
     },
 }
 
@@ -225,6 +230,11 @@ pub enum SensorCategory {
     NetworkTx,
     DiskRead,
     DiskWrite,
+    CpuBusyCores,
+    MemTotal,
+    DiskFree,
+    CoolantTemp,
+    PumpSpeed,
 }
 
 #[derive(Debug, Clone)]

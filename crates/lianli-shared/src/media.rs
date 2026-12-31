@@ -84,12 +84,16 @@ pub enum SensorSourceConfig {
     #[serde(rename = "cpu_usage")]
     #[default]
     CpuUsage,
+    #[serde(rename = "cpu_busy_cores")]
+    CpuBusyCores,
     #[serde(rename = "mem_usage")]
     MemUsage,
     #[serde(rename = "mem_used")]
     MemUsed,
     #[serde(rename = "mem_free")]
     MemFree,
+    #[serde(rename = "mem_total")]
+    MemTotal,
     #[serde(rename = "network_rx")]
     NetworkRx {
         iface: String,
@@ -105,6 +109,10 @@ pub enum SensorSourceConfig {
     #[serde(rename = "disk_write")]
     DiskWrite {
         device: String,
+    },
+    #[serde(rename = "disk_free")]
+    DiskFree {
+        path: String,
     },
 }
 
@@ -138,9 +146,11 @@ impl SensorSourceConfig {
                 device_id: device_id.clone(),
             },
             Self::CpuUsage => crate::sensors::SensorSource::CpuUsage,
+            Self::CpuBusyCores => crate::sensors::SensorSource::CpuBusyCores,
             Self::MemUsage => crate::sensors::SensorSource::MemUsage,
             Self::MemUsed => crate::sensors::SensorSource::MemUsed,
             Self::MemFree => crate::sensors::SensorSource::MemFree,
+            Self::MemTotal => crate::sensors::SensorSource::MemTotal,
             Self::NetworkRx { iface } => crate::sensors::SensorSource::NetworkRate {
                 iface: iface.clone(),
                 direction: crate::sensors::NetDirection::Rx,
@@ -157,6 +167,9 @@ impl SensorSourceConfig {
                 device: device.clone(),
                 direction: crate::sensors::DiskDirection::Write,
             },
+            Self::DiskFree { path } => {
+                crate::sensors::SensorSource::DiskFree { path: path.clone() }
+            }
         }
     }
 }
@@ -338,9 +351,11 @@ impl SensorDescriptor {
                 }
             }
             SensorSourceConfig::CpuUsage
+            | SensorSourceConfig::CpuBusyCores
             | SensorSourceConfig::MemUsage
             | SensorSourceConfig::MemUsed
-            | SensorSourceConfig::MemFree => {}
+            | SensorSourceConfig::MemFree
+            | SensorSourceConfig::MemTotal => {}
             SensorSourceConfig::NetworkRx { iface } | SensorSourceConfig::NetworkTx { iface } => {
                 if iface.trim().is_empty() {
                     anyhow::bail!("network sensor iface must not be empty");
@@ -349,6 +364,11 @@ impl SensorDescriptor {
             SensorSourceConfig::DiskRead { device } | SensorSourceConfig::DiskWrite { device } => {
                 if device.trim().is_empty() {
                     anyhow::bail!("disk sensor device must not be empty");
+                }
+            }
+            SensorSourceConfig::DiskFree { path } => {
+                if !Path::new(path).is_absolute() {
+                    anyhow::bail!("disk free space path must be absolute");
                 }
             }
         }

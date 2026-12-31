@@ -263,12 +263,18 @@ function sourceLabel(src: SensorSourceConfig | null | undefined): string {
       return t("editor.properties.sources.pump", { device: src.device_id });
     case "cpu_usage":
       return t("editor.properties.sources.cpuUsage");
+    case "cpu_busy_cores":
+      return t("editor.properties.sources.cpuBusyCores");
     case "mem_usage":
       return t("editor.properties.sources.memUsage");
     case "mem_used":
       return t("editor.properties.sources.memUsed");
     case "mem_free":
       return t("editor.properties.sources.memFree");
+    case "mem_total":
+      return t("editor.properties.sources.memTotal");
+    case "disk_free":
+      return t("editor.properties.sources.diskFree", { path: src.path });
     case "network_rx":
       return t("editor.properties.sources.networkRx", { iface: src.iface });
     case "network_tx":
