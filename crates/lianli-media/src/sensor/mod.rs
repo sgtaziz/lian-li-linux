@@ -55,7 +55,7 @@ pub struct SensorAsset {
     screen: ScreenInfo,
     render_width: u32,
     render_height: u32,
-    previous_value: Mutex<String>,
+    previous_frame: Mutex<FrameKey>,
     held_reading: Mutex<HeldReading>,
     smoother: Mutex<ValueSmoother>,
     frame_index: AtomicUsize,
@@ -237,7 +237,7 @@ impl SensorAsset {
             screen: *screen,
             render_width: rw,
             render_height: rh,
-            previous_value: Mutex::new("N/A".into()),
+            previous_frame: Mutex::default(),
             held_reading: Mutex::default(),
             smoother: Mutex::new(ValueSmoother::new(smoothing)),
             frame_index: 1.into(),
@@ -262,12 +262,16 @@ impl SensorAsset {
             0.0
         };
 
-        let mut prev = self.previous_value.lock();
-        if value_text == *prev && !force {
+        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
+        let key = FrameKey {
+            text: value_text,
+            color: gauge_color,
+        };
+        let mut prev = self.previous_frame.lock();
+        if key == *prev && !force {
             return Ok(None);
         }
 
-        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
         let w = self.render_width;
         let h = self.render_height;
 
@@ -302,7 +306,7 @@ impl SensorAsset {
             value_offset: self.value_offset,
             unit_offset: self.unit_offset,
             label_offset: self.label_offset,
-            value_text: &value_text,
+            value_text: &key.text,
         };
 
         if let Some(font) = &self.font {
@@ -312,7 +316,7 @@ impl SensorAsset {
         }
 
         text_work.check()?;
-        *prev = value_text;
+        *prev = key;
 
         let oriented = apply_orientation(image, self.orientation);
         let data = encode_jpeg_with(oriented, &self.screen, &self.quality_memo)?;
@@ -332,12 +336,16 @@ impl SensorAsset {
             0.0
         };
 
-        let mut prev = self.previous_value.lock();
-        if value_text == *prev && !force {
+        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
+        let key = FrameKey {
+            text: value_text,
+            color: gauge_color,
+        };
+        let mut prev = self.previous_frame.lock();
+        if key == *prev && !force {
             return Ok(None);
         }
 
-        let gauge_color = self.color_for_value(if reading.is_finite() { reading } else { value });
         let w = self.render_width;
         let h = self.render_height;
 
@@ -372,7 +380,7 @@ impl SensorAsset {
             value_offset: self.value_offset,
             unit_offset: self.unit_offset,
             label_offset: self.label_offset,
-            value_text: &value_text,
+            value_text: &key.text,
         };
 
         if let Some(font) = &self.font {
@@ -382,7 +390,7 @@ impl SensorAsset {
         }
 
         text_work.check()?;
-        *prev = value_text;
+        *prev = key;
 
         let oriented = apply_orientation(image, self.orientation);
         let (ow, oh) = oriented.dimensions();
@@ -471,6 +479,12 @@ impl HeldReading {
     }
 }
 
+#[derive(Debug, Default, PartialEq)]
+struct FrameKey {
+    text: String,
+    color: [u8; 3],
+}
+
 #[derive(Debug)]
 enum SensorSource {
     Constant(f32),
@@ -500,7 +514,7 @@ mod tests {
     fn displayed_value_is_not_limited_to_gauge_range() {
         let asset = asset_reading(512.4);
         assert!(asset.render_frame(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "512");
+        assert_eq!(asset.previous_frame.lock().text, "512");
     }
 
     #[test]
@@ -514,17 +528,34 @@ mod tests {
         });
 
         assert!(asset.render_frame(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "0");
+        assert_eq!(asset.previous_frame.lock().text, "0");
         std::fs::write(&path, "42").unwrap();
         assert!(asset.render_frame(false).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "42");
+        assert_eq!(asset.previous_frame.lock().text, "42");
         std::fs::remove_file(&path).unwrap();
         assert!(asset.render_frame(false).unwrap().is_none());
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "42");
+        assert_eq!(asset.previous_frame.lock().text, "42");
         std::fs::write(&path, "55").unwrap();
         assert!(asset.render_frame(false).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "55");
+        assert_eq!(asset.previous_frame.lock().text, "55");
+    }
+
+    #[test]
+    fn range_color_change_renders_a_frame_even_when_the_text_is_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sensor");
+        let mut asset = asset_reading(0.0);
+        asset.source = SensorSource::Resolved(lianli_shared::sensors::ResolvedSensor::SysfsFile {
+            path: path.clone(),
+            divider: 10,
+        });
+
+        std::fs::write(&path, "796").unwrap();
+        assert!(asset.render_frame(true).unwrap().is_some());
+        std::fs::write(&path, "801").unwrap();
+        assert!(asset.render_frame(false).unwrap().is_some());
+        assert!(asset.render_frame(false).unwrap().is_none());
     }
 
     #[test]
@@ -546,16 +577,16 @@ mod tests {
         });
 
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "20");
+        assert_eq!(asset.previous_frame.lock().text, "20");
         std::fs::write(&path, "90").unwrap();
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "20");
+        assert_eq!(asset.previous_frame.lock().text, "20");
     }
 
     #[test]
     fn non_finite_reading_renders_placeholder() {
         let asset = asset_reading(f32::NAN);
         assert!(asset.render_frame_rgba(true).unwrap().is_some());
-        assert_eq!(*asset.previous_value.lock(), "-");
+        assert_eq!(asset.previous_frame.lock().text, "-");
     }
 }
