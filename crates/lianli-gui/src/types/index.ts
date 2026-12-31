@@ -285,6 +285,7 @@ export interface SensorDescriptor {
   label_font_size: number;
   font_path: string | null;
   decimal_places: number;
+  smoothing_ms: number;
   value_offset: number;
   unit_offset: number;
   label_offset: number;

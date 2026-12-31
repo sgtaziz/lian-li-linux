@@ -285,6 +285,8 @@ pub struct SensorDescriptor {
     #[serde(default)]
     pub decimal_places: u8,
     #[serde(default)]
+    pub smoothing_ms: u32,
+    #[serde(default)]
     pub value_offset: i32,
     #[serde(default = "default_unit_offset")]
     pub unit_offset: i32,

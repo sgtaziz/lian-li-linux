@@ -175,6 +175,7 @@ const messages: typeof en = {
     label: "标签",
     unit: "单位",
     decimalPlaces: "小数位数",
+    smoothing: "数值平滑（毫秒）",
     font: "字体",
     colorsSection: "颜色与范围",
     textColor: "文字颜色",

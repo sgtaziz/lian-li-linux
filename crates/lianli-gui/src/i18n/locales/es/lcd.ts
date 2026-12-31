@@ -177,6 +177,7 @@ const messages: typeof en = {
     label: "Etiqueta",
     unit: "Unidad",
     decimalPlaces: "Decimales",
+    smoothing: "Suavizado del valor (ms)",
     font: "Fuente",
     colorsSection: "Colores y rangos",
     textColor: "Color del texto",

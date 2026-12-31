@@ -85,6 +85,10 @@ function removeRange(i: number) {
         <n-input-number :value="sensor.decimal_places" :min="0" :max="10" size="small" @update:value="(v) => patch({ decimal_places: v ?? 0 })" />
       </div>
       <div class="field">
+        <label class="muted">{{ t("lcd.gauge.smoothing") }}</label>
+        <n-input-number :value="sensor.smoothing_ms ?? 0" :min="0" :max="10000" :step="100" size="small" @update:value="(v) => patch({ smoothing_ms: Math.round(v ?? 0) })" />
+      </div>
+      <div class="field">
         <label class="muted">{{ t("lcd.gauge.font") }}</label>
         <n-select
           :value="sensor.font_path ?? ''"
