@@ -49,8 +49,8 @@ Minimum fields:
 
 `background` can be `"color"`, `"image"` (with `"path"` relative to the
 folder), and each widget is one of: `label`, `value_text`, `radial_gauge`,
-`vertical_bar`, `horizontal_bar`, `speedometer`, `core_bars`, `image`,
-`video`. See the existing `cooler` and `doublegauge` templates for realistic
+`vertical_bar`, `horizontal_bar`, `speedometer`, `comet_gauge`, `core_bars`,
+`image`, `video`. See the existing `cooler` and `doublegauge` templates for realistic
 examples covering most widget kinds.
 
 #### Exporting one of your own templates
@@ -122,6 +122,11 @@ them. The detected defaults are:
 | `cpu_usage`       | virtual `cpu_usage` sensor (always available)                             |
 | `gpu_usage`       | NVIDIA GPU utilization, or AMD sysfs `gpu_busy_percent` (amdgpu driver)   |
 | `mem_usage`       | virtual `mem_usage` sensor                                                |
+| `mem_total`       | virtual `mem_total` sensor (installed memory)                             |
+| `cpu_busy_cores`  | virtual `cpu_busy_cores` sensor (cores at 50% load or more)               |
+| `disk_free`       | virtual `disk_free` sensor for `/` (percent available, as `df` reports)   |
+| `coolant_temp`    | coolant temperature of the first detected AIO                             |
+| `pump_speed`      | pump speed of the first detected AIO                                      |
 
 If a category has no match on the local machine, or the user chooses
 **Not available**, the widget keeps its `sensor_category` and shows N/A (text)

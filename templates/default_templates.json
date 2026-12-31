@@ -1957,6 +1957,43 @@
           "sha256": "2176e95c55209f1a2eb317ad41c79b6672355b01d1637e6aadd0211b4916b69a"
         }
       ]
+    },
+    {
+      "id": "comet",
+      "name": "Comet",
+      "description": "Comet gauges for CPU and RAM load around the CPU temperature, AIO coolant and pump, busy cores and free disk space.",
+      "author": "jeanpdoliveira",
+      "min_daemon_version": "1.4.2",
+      "folder": "comet",
+      "template_file": "template.json",
+      "template_sha256": "53ad9256f49e58dab411ad6f2afff02fd65eb24d5361351559dfe0bd9a2a517b",
+      "preview": "preview.png",
+      "preview_sha256": "6632f61e9de8c53fa0f532efdd0bd8aaefd19887f3a015fca58c1e2863181b16",
+      "base_width": 480,
+      "base_height": 480,
+      "rotated": false,
+      "files": [
+        {
+          "path": "marks.png",
+          "sha256": "ec48dd58fdc05a203144005e503f5d0c615d699dae3447f456c7b92aebbb8282"
+        },
+        {
+          "path": "Montserrat-SemiBold.otf",
+          "sha256": "a9933a7a7c1188dac12907f9a84a1af819110cfbb697f3a5111caaae641dcc3d"
+        },
+        {
+          "path": "Montserrat-SemiBoldItalic.otf",
+          "sha256": "90e29227609262af55625c67f1729dde3b89e23c1d0bd3b2eb481817d109c082"
+        },
+        {
+          "path": "Montserrat-OFL.txt",
+          "sha256": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e"
+        },
+        {
+          "path": "CREDITS.md",
+          "sha256": "837490fc7c461732a1fa116c886af8d618deedb371abf2321c1d619e0683dedf"
+        }
+      ]
     }
   ]
 }

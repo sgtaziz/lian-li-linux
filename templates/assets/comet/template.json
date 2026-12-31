@@ -1,0 +1,699 @@
+{
+  "id": "comet",
+  "name": "Comet",
+  "base_width": 480,
+  "base_height": 480,
+  "rotated": false,
+  "background": {
+    "type": "color",
+    "rgb": [
+      0,
+      0,
+      0
+    ]
+  },
+  "widgets": [
+    {
+      "id": "cpu",
+      "x": 240,
+      "y": 240,
+      "width": 480,
+      "height": 480,
+      "update_interval_ms": 500,
+      "kind": {
+        "type": "comet_gauge",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 0,
+        "value_max": 100,
+        "start_angle": 135,
+        "sweep_angle": 225,
+        "inset": 16,
+        "thickness": 46,
+        "corner_radius": 83,
+        "gradient_stops": [
+          {
+            "position": 0.0,
+            "color": [
+              255,
+              168,
+              72
+            ],
+            "alpha": 255
+          },
+          {
+            "position": 12.0,
+            "color": [
+              255,
+              96,
+              32
+            ],
+            "alpha": 247
+          },
+          {
+            "position": 40.0,
+            "color": [
+              222,
+              44,
+              26
+            ],
+            "alpha": 217
+          },
+          {
+            "position": 72.0,
+            "color": [
+              140,
+              14,
+              20
+            ],
+            "alpha": 128
+          },
+          {
+            "position": 100.0,
+            "color": [
+              60,
+              4,
+              8
+            ],
+            "alpha": 0
+          }
+        ],
+        "head_color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "head_width": 2.6,
+        "glow_radius": 6,
+        "glow_strength": 0.45,
+        "zone_start": 90.0,
+        "zone_color": [
+          232,
+          38,
+          43,
+          255
+        ],
+        "intro_ms": 1820,
+        "smoothing_ms": 300,
+        "tail_length": 20.0
+      },
+      "sensor_category": "cpu_usage"
+    },
+    {
+      "id": "ram",
+      "x": 240,
+      "y": 240,
+      "width": 480,
+      "height": 480,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "comet_gauge",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 0,
+        "value_max": 100,
+        "start_angle": 117.848,
+        "sweep_angle": -102.045,
+        "inset": 16,
+        "thickness": 24,
+        "corner_radius": 83,
+        "gradient_stops": [
+          {
+            "position": 0.0,
+            "color": [
+              205,
+              228,
+              255
+            ],
+            "alpha": 255
+          },
+          {
+            "position": 12.0,
+            "color": [
+              125,
+              165,
+              255
+            ],
+            "alpha": 247
+          },
+          {
+            "position": 40.0,
+            "color": [
+              84,
+              96,
+              240
+            ],
+            "alpha": 217
+          },
+          {
+            "position": 72.0,
+            "color": [
+              48,
+              32,
+              150
+            ],
+            "alpha": 128
+          },
+          {
+            "position": 100.0,
+            "color": [
+              16,
+              8,
+              52
+            ],
+            "alpha": 0
+          }
+        ],
+        "head_color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "head_width": 2.2,
+        "glow_radius": 5,
+        "glow_strength": 0.45,
+        "zone_start": 90.0,
+        "zone_color": [
+          232,
+          38,
+          43,
+          255
+        ],
+        "intro_ms": 1820,
+        "smoothing_ms": 600,
+        "tail_length": 22.0
+      },
+      "sensor_category": "mem_usage"
+    },
+    {
+      "id": "disk-bar",
+      "x": 205.55,
+      "y": 81.9,
+      "width": 133.55,
+      "height": 12.0,
+      "update_interval_ms": 10000,
+      "kind": {
+        "type": "horizontal_bar",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 0,
+        "value_max": 100,
+        "background_color": [
+          47,
+          47,
+          47,
+          255
+        ],
+        "ranges": [
+          {
+            "max": null,
+            "color": [
+              82,
+              209,
+              122
+            ],
+            "alpha": 255
+          }
+        ]
+      },
+      "sensor_category": "disk_free"
+    },
+    {
+      "id": "coolant-bar",
+      "x": 162.8,
+      "y": 318.1,
+      "width": 52.0,
+      "height": 12.0,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "horizontal_bar",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "value_min": 30,
+        "value_max": 50,
+        "background_color": [
+          47,
+          47,
+          47,
+          255
+        ],
+        "ranges": [
+          {
+            "max": null,
+            "color": [
+              76,
+              195,
+              255
+            ],
+            "alpha": 255
+          }
+        ]
+      },
+      "sensor_category": "coolant_temp"
+    },
+    {
+      "id": "marks",
+      "x": 240,
+      "y": 240,
+      "width": 480,
+      "height": 480,
+      "kind": {
+        "type": "image",
+        "path": "marks.png",
+        "fit": "stretch"
+      }
+    },
+    {
+      "id": "cpu-temp",
+      "x": 157.44,
+      "y": 200.03,
+      "width": 313.12,
+      "height": 113.75,
+      "update_interval_ms": 500,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": "",
+        "font": {
+          "path": "Montserrat-SemiBoldItalic.otf"
+        },
+        "font_size": 175.536,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "right"
+      },
+      "sensor_category": "cpu_temp"
+    },
+    {
+      "id": "cpu-temp-unit",
+      "x": 357.62,
+      "y": 162.18,
+      "width": 71.25,
+      "height": 36.0,
+      "kind": {
+        "type": "label",
+        "text": "°C",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 43.884,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "cpu-label",
+      "x": 360.0,
+      "y": 191.09,
+      "width": 70.0,
+      "height": 23.12,
+      "kind": {
+        "type": "label",
+        "text": "CPU",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "disk-label",
+      "x": 119.44,
+      "y": 84.12,
+      "width": 70.88,
+      "height": 24.25,
+      "kind": {
+        "type": "label",
+        "text": "Disk",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          255,
+          122,
+          46,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "disk-free",
+      "x": 315.96,
+      "y": 81.94,
+      "width": 75.25,
+      "height": 28.88,
+      "update_interval_ms": 10000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": "%",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 31.694,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "right"
+      },
+      "sensor_category": "disk_free"
+    },
+    {
+      "id": "disk-free-label",
+      "x": 392.77,
+      "y": 84.38,
+      "width": 66.38,
+      "height": 23.75,
+      "kind": {
+        "type": "label",
+        "text": "free",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "coolant",
+      "x": 106.38,
+      "y": 318.14,
+      "width": 52.75,
+      "height": 28.88,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": "°",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 31.694,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "left"
+      },
+      "sensor_category": "coolant_temp"
+    },
+    {
+      "id": "coolant-label",
+      "x": 157.0,
+      "y": 354.84,
+      "width": 101.88,
+      "height": 23.62,
+      "kind": {
+        "type": "label",
+        "text": "Coolant",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          255,
+          122,
+          46,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "pump",
+      "x": 318.35,
+      "y": 318.14,
+      "width": 75.75,
+      "height": 28.88,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": "",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 31.694,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "right"
+      },
+      "sensor_category": "pump_speed"
+    },
+    {
+      "id": "pump-unit",
+      "x": 395.6,
+      "y": 324.07,
+      "width": 68.75,
+      "height": 23.25,
+      "kind": {
+        "type": "label",
+        "text": "rpm",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "pump-label",
+      "x": 348.31,
+      "y": 356.84,
+      "width": 86.62,
+      "height": 26.12,
+      "kind": {
+        "type": "label",
+        "text": "Pump",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          255,
+          122,
+          46,
+          255
+        ],
+        "align": "center",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "busy-cores",
+      "x": 239.94,
+      "y": 337.98,
+      "width": 60.38,
+      "height": 36.0,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": "",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 43.884,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "center"
+      },
+      "sensor_category": "cpu_busy_cores"
+    },
+    {
+      "id": "busy-cores-label",
+      "x": 240.0,
+      "y": 382.85,
+      "width": 79.75,
+      "height": 20.0,
+      "kind": {
+        "type": "label",
+        "text": "cores",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "center",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "ram-label",
+      "x": 183.52,
+      "y": 423.04,
+      "width": 73.88,
+      "height": 22.62,
+      "kind": {
+        "type": "label",
+        "text": "RAM",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          255,
+          122,
+          46,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "ram-used",
+      "x": 218.0,
+      "y": 420.29,
+      "width": 65.75,
+      "height": 28.88,
+      "update_interval_ms": 1000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.1}",
+        "unit": "",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 31.694,
+        "color": [
+          242,
+          242,
+          242,
+          255
+        ],
+        "align": "right"
+      },
+      "sensor_category": "mem_used"
+    },
+    {
+      "id": "ram-of",
+      "x": 280.38,
+      "y": 422.73,
+      "width": 49.0,
+      "height": 23.75,
+      "kind": {
+        "type": "label",
+        "text": "of",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "left",
+        "letter_spacing": 0
+      }
+    },
+    {
+      "id": "ram-total",
+      "x": 318.28,
+      "y": 423.04,
+      "width": 78.38,
+      "height": 23.12,
+      "update_interval_ms": 10000,
+      "kind": {
+        "type": "value_text",
+        "source": {
+          "type": "cpu_usage"
+        },
+        "format": "{:.0}",
+        "unit": " GB",
+        "font": {
+          "path": "Montserrat-SemiBold.otf"
+        },
+        "font_size": 21.942,
+        "color": [
+          150,
+          150,
+          150,
+          255
+        ],
+        "align": "left"
+      },
+      "sensor_category": "mem_total"
+    }
+  ]
+}
