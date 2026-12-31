@@ -26,7 +26,7 @@ use lianli_shared::fonts::default_font_path;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::sensors::{read_sensor_value, SensorInfo};
 use lianli_shared::systeminfo::SysSensor;
-use lianli_shared::template::{ImageFit, LcdTemplate, TemplateBackground, WidgetKind};
+use lianli_shared::template::{ImageFit, LcdTemplate, TemplateBackground, Widget, WidgetKind};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
+use widgets::comet::CometState;
 use widgets::{draw_widget, WidgetState};
 
 const SENSOR_RESOLVE_RETRY: Duration = Duration::from_secs(2);
@@ -113,6 +114,11 @@ impl CustomAsset {
                 1
             };
             retained_budget.reserve(width as usize * height as usize * 4 * copies)?;
+            if matches!(widget.kind, WidgetKind::CometGauge { .. }) {
+                retained_budget.reserve(
+                    width as usize * height as usize * widgets::comet::draw::MAP_BYTES_PER_PIXEL,
+                )?;
+            }
         }
         crate::asset_access::validate_dependencies(
             &lianli_shared::media_dependencies::template_dependencies(template),
@@ -232,6 +238,7 @@ impl CustomAsset {
             }
             state.sample_interval =
                 default_sample_interval(&widget.kind, widget.update_interval_ms);
+            state.comet = CometState::for_kind(&widget.kind);
 
             if widget.sensor_category.is_some() {
                 if let WidgetKind::ValueText { .. } = &widget.kind {
@@ -368,6 +375,15 @@ impl CustomAsset {
         }
     }
 
+    /// Puts animated widgets at rest, for previews that show a single frame.
+    pub fn settle_preview_motion(&self) {
+        for state in self.widget_states.lock().iter_mut() {
+            if let Some(comet) = state.comet.as_mut() {
+                comet.settle();
+            }
+        }
+    }
+
     pub fn blank_frame(&self) -> FrameInfo {
         let fill = match self.template.background {
             TemplateBackground::Color { rgb } => Rgba([rgb[0], rgb[1], rgb[2], 255]),
@@ -427,9 +443,8 @@ impl CustomAsset {
     ) -> Result<Option<R>, MediaError> {
         let text_work = crate::text_work::FrameTextWork::begin();
         let now = Instant::now();
-        let elapsed_ms = now
-            .saturating_duration_since(self.start_instant)
-            .as_millis() as u64;
+        let elapsed = now.saturating_duration_since(self.start_instant);
+        let elapsed_ms = elapsed.as_millis() as u64;
 
         let mut states = self.widget_states.lock();
         let mut any_dynamic_changed = force;
@@ -492,6 +507,9 @@ impl CustomAsset {
                         any_dynamic_changed = true;
                     }
                 }
+                if advance_comet(widget, state, elapsed, now) {
+                    any_dynamic_changed = true;
+                }
                 continue;
             }
 
@@ -530,6 +548,9 @@ impl CustomAsset {
                         }
                         continue;
                     }
+                }
+                WidgetKind::CometGauge { .. } if advance_comet(widget, state, elapsed, now) => {
+                    any_dynamic_changed = true;
                 }
                 _ => {}
             }
@@ -593,9 +614,77 @@ impl CustomAsset {
     }
 }
 
+/// Moves a comet gauge's head toward its latest reading; true when it moved.
+fn advance_comet(
+    widget: &Widget,
+    state: &mut WidgetState,
+    elapsed: Duration,
+    now: Instant,
+) -> bool {
+    let reading = state.cached_value;
+    state
+        .comet
+        .as_mut()
+        .is_some_and(|comet| comet.advance(&widget.kind, reading, elapsed, now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn comet_asset(value: f32, intro_ms: u32) -> Arc<CustomAsset> {
+        let template: LcdTemplate = serde_json::from_value(serde_json::json!({
+            "id": "comet", "name": "Comet", "base_width": 480, "base_height": 480,
+            "background": {"type": "color", "rgb": [0, 0, 0]},
+            "widgets": [{"id": "cpu", "x": 240, "y": 240, "width": 480, "height": 480,
+                "kind": {"type": "comet_gauge", "source": {"type": "constant", "value": value},
+                    "start_angle": 135.0, "sweep_angle": 225.0, "inset": 16.0,
+                    "thickness": 46.0, "corner_radius": 83.0, "intro_ms": intro_ms}}]
+        }))
+        .unwrap();
+        CustomAsset::new(
+            &template,
+            0.0,
+            &ScreenInfo::HYDROSHIFT2,
+            &[],
+            false,
+            60.0,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn rendered_pixel(asset: &CustomAsset, x: u32, y: u32) -> [u8; 4] {
+        asset
+            .render_frame_rgba_with(true, |rgba| {
+                let i = ((y * 480 + x) * 4) as usize;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn comet_gauge_shows_its_head_at_the_reading_on_the_first_frame() {
+        let asset = comet_asset(60.0, 0);
+        let px = rendered_pixel(&asset, 240, 39);
+        assert!(px[..3].iter().all(|&c| c > 235), "{px:?}");
+    }
+
+    #[test]
+    fn comet_gauge_opening_sweep_starts_from_an_empty_scale() {
+        let asset = comet_asset(60.0, 5_000);
+        let px = rendered_pixel(&asset, 240, 39);
+        assert!(px[..3].iter().all(|&c| c < 20), "{px:?}");
+    }
+
+    #[test]
+    fn a_settled_preview_shows_the_comet_at_its_reading() {
+        let asset = comet_asset(60.0, 5_000);
+        asset.settle_preview_motion();
+        let px = rendered_pixel(&asset, 240, 39);
+        assert!(px[..3].iter().all(|&c| c > 235), "{px:?}");
+    }
 
     fn test_asset(widgets: Vec<serde_json::Value>) -> CustomAsset {
         let template: LcdTemplate = serde_json::from_value(serde_json::json!({

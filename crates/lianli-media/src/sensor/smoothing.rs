@@ -1,20 +1,20 @@
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
-pub(super) struct ValueSmoother {
+pub(crate) struct ValueSmoother {
     time_constant: Duration,
     shown: Option<(f64, Instant)>,
 }
 
 impl ValueSmoother {
-    pub(super) fn new(time_constant: Duration) -> Self {
+    pub(crate) fn new(time_constant: Duration) -> Self {
         Self {
             time_constant,
             shown: None,
         }
     }
 
-    pub(super) fn advance(&mut self, reading: f32, now: Instant) -> f32 {
+    pub(crate) fn advance(&mut self, reading: f32, now: Instant) -> f32 {
         let reading = f64::from(reading);
         let shown = match self.shown {
             Some((shown, at)) if reading.is_finite() && !self.time_constant.is_zero() => {

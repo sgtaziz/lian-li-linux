@@ -46,6 +46,7 @@ pub(super) struct WidgetState {
     pub last_video_frame_idx: Option<usize>,
     pub cached_render: Option<RgbaImage>,
     pub cached_render_key: Option<u64>,
+    pub comet: Option<comet::CometState>,
 }
 
 impl WidgetState {
@@ -67,6 +68,7 @@ impl WidgetState {
             last_video_frame_idx: None,
             cached_render: None,
             cached_render_key: None,
+            comet: None,
         }
     }
 }
@@ -89,7 +91,11 @@ fn render_key(kind: &WidgetKind, state: &WidgetState) -> u64 {
             }
         }
         WidgetKind::CoreBars { .. } => state.cached_core_usage.hash(&mut h),
-        WidgetKind::CometGauge { .. } => state.last_quantized.hash(&mut h),
+        WidgetKind::CometGauge { .. } => {
+            if let Some(comet) = &state.comet {
+                comet.hash_render(&mut h);
+            }
+        }
         WidgetKind::Video { .. } => state.last_video_frame_idx.hash(&mut h),
         WidgetKind::ClockDigital { .. } | WidgetKind::ClockAnalog { .. } => {
             state.last_clock_key.hash(&mut h)
@@ -361,7 +367,11 @@ pub(super) fn draw_widget(
                 },
             );
         }
-        WidgetKind::CometGauge { .. } => {}
+        WidgetKind::CometGauge { .. } => {
+            if let Some(comet) = state.comet.as_mut() {
+                comet::paint(&mut sub, &widget.kind, comet, uniform_scale);
+            }
+        }
         WidgetKind::CoreBars {
             orientation,
             background_color,

@@ -77,6 +77,7 @@ fn main() -> Result<()> {
     let asset = CustomAsset::new(&template, 0.0, &screen, &[], false, 30.0, false)
         .map_err(|e| anyhow!("building custom asset: {e}"))?;
     asset.seed_preview_history();
+    asset.settle_preview_motion();
     let frame = asset
         .render_frame(true)
         .map_err(|e| anyhow!("rendering frame: {e}"))?

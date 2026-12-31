@@ -1,6 +1,6 @@
 mod bitmap_glyphs;
 mod gauge;
-mod smoothing;
+pub(crate) mod smoothing;
 mod text;
 
 use crate::common::{

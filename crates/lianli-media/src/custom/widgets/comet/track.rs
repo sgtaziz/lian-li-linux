@@ -66,6 +66,7 @@ impl Track {
     }
 
     /// Widget-local point at arc length `s` from the start.
+    #[cfg(test)]
     pub(in super::super::super) fn point_at(&self, s: f32) -> (f32, f32) {
         let u = (self.start + self.direction * s).rem_euclid(self.perimeter.max(f32::EPSILON));
         let (x, y) = self.perimeter_point(u);
