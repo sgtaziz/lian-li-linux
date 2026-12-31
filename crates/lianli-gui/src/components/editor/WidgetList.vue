@@ -26,6 +26,7 @@ const KINDS: { id: string; label: MessageKey }[] = [
   { id: "vertical_bar", label: "editor.kinds.verticalBar" },
   { id: "horizontal_bar", label: "editor.kinds.horizontalBar" },
   { id: "speedometer", label: "editor.kinds.speedometer" },
+  { id: "comet_gauge", label: "editor.kinds.cometGauge" },
   { id: "core_bars", label: "editor.kinds.coreBars" },
   { id: "image", label: "editor.kinds.image" },
   { id: "video", label: "editor.kinds.video" },

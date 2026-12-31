@@ -219,13 +219,14 @@ function onSelect(id: string | null) {
 function onAdd(kindId: string) {
   if (!template.value) return;
   const id = `${kindId}-${template.value.widgets.length + 1}`;
+  const square = kindId === "comet_gauge";
   const w: Widget = {
     id,
     kind: defaultKind(kindId),
     x: template.value.base_width / 2,
     y: template.value.base_height / 2,
-    width: 120,
-    height: 60,
+    width: square ? 200 : 120,
+    height: square ? 200 : 60,
     rotation: 0,
     visible: true,
   };
@@ -249,6 +250,34 @@ function defaultKind(kindId: string): any {
       return { type: "horizontal_bar", source: { type: "cpu_usage" }, value_min: 0, value_max: 100, background_color: [30, 30, 30, 255], corner_radius: 0, ranges: [] };
     case "speedometer":
       return { type: "speedometer", source: { type: "cpu_usage" }, value_min: 0, value_max: 100, start_angle: 135, sweep_angle: 270, needle_color: [255, 255, 255, 255], tick_color: [200, 200, 200, 255], tick_count: 10, background_color: [30, 30, 30, 255], ranges: [], show_gauge: true, show_needle: true, needle_width: 14, needle_length_pct: 0.95, needle_border_color: [174, 10, 16, 255], needle_border_width: 1.5 };
+    case "comet_gauge":
+      return {
+        type: "comet_gauge",
+        source: { type: "cpu_usage" },
+        value_min: 0,
+        value_max: 100,
+        start_angle: 135,
+        sweep_angle: 270,
+        inset: 8,
+        thickness: 16,
+        corner_radius: 40,
+        tail_length: 20,
+        gradient_stops: [
+          { position: 0, color: [255, 168, 72], alpha: 255 },
+          { position: 12, color: [255, 96, 32], alpha: 247 },
+          { position: 40, color: [222, 44, 26], alpha: 217 },
+          { position: 72, color: [140, 14, 20], alpha: 128 },
+          { position: 100, color: [60, 4, 8], alpha: 0 },
+        ],
+        head_color: white,
+        head_width: 2.6,
+        glow_radius: 4,
+        glow_strength: 0.45,
+        zone_start: null,
+        zone_color: [232, 38, 43, 255],
+        intro_ms: 0,
+        smoothing_ms: 300,
+      };
     case "core_bars":
       return { type: "core_bars", orientation: "horizontal", background_color: [30, 30, 30, 255], show_labels: true, ranges: [] };
     case "image":

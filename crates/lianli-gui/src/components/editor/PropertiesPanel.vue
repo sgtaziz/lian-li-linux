@@ -52,6 +52,7 @@ const needsUpdateInterval = computed(() => {
     t === "vertical_bar" ||
     t === "horizontal_bar" ||
     t === "speedometer" ||
+    t === "comet_gauge" ||
     t === "sparkline"
   );
 });
@@ -122,7 +123,7 @@ function valueKind(
   if (isColorKey(key)) return "color";
   if (isFontKey(key)) return "font";
   if (isBoolKey(key)) return "bool";
-  if (typeof value === "number") return "number";
+  if (typeof value === "number" || isOptionalNumberKey(key)) return "number";
   return "text";
 }
 
@@ -170,6 +171,17 @@ const FIELD_LABELS: Partial<Record<string, MessageKey>> = {
   needle_length_pct: "editor.properties.fields.needleLengthPct",
   needle_border_color: "editor.properties.fields.needleBorderColor",
   needle_border_width: "editor.properties.fields.needleBorderWidth",
+  inset: "editor.properties.fields.inset",
+  thickness: "editor.properties.fields.thickness",
+  tail_length: "editor.properties.fields.tailLength",
+  head_color: "editor.properties.fields.headColor",
+  head_width: "editor.properties.fields.headWidth",
+  glow_radius: "editor.properties.fields.glowRadius",
+  glow_strength: "editor.properties.fields.glowStrength",
+  zone_start: "editor.properties.fields.zoneStart",
+  zone_color: "editor.properties.fields.zoneColor",
+  intro_ms: "editor.properties.fields.introMs",
+  smoothing_ms: "editor.properties.fields.smoothingMs",
   orientation: "editor.properties.fields.orientation",
   show_labels: "editor.properties.fields.showLabels",
   path: "editor.properties.fields.path",
@@ -371,7 +383,12 @@ function isPctKey(key: string): boolean {
 function isAngleKey(key: string): boolean {
   return key === "start_angle" || key === "sweep_angle";
 }
-function numDisplay(key: string, value: number): number {
+/** Numbers that may be left empty to switch the feature off. */
+function isOptionalNumberKey(key: string): boolean {
+  return key === "zone_start";
+}
+function numDisplay(key: string, value: number | null): number | null {
+  if (value === null) return null;
   return isPctKey(key) ? Math.round(value * 100) : value;
 }
 function numMax(key: string): number | undefined {
@@ -382,7 +399,8 @@ function numMax(key: string): number | undefined {
 function numLabel(key: string): string {
   return isPctKey(key) ? t("editor.properties.percentLabel", { label: fieldLabel(key) }) : fieldLabel(key);
 }
-function numCommit(key: string, v: number | null): number {
+function numCommit(key: string, v: number | null): number | null {
+  if (v === null && isOptionalNumberKey(key)) return null;
   const n = v ?? 0;
   return isPctKey(key) ? n / 100 : n;
 }
