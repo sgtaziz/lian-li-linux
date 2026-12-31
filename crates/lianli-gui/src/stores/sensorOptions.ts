@@ -167,6 +167,9 @@ export function sourceKey(config: SensorSourceConfig): string {
   return JSON.stringify(config, Object.keys(config).sort());
 }
 
+/** Mirrors `is_cpu_temp_driver` in lianli-shared. */
+const CPU_TEMP_DRIVERS = ["k10temp", "k8temp", "coretemp", "zenpower", "zenpower3"];
+
 export function inferSensorCategory(src: SensorSourceConfig): SensorCategory | null {
   switch (src.type) {
     case "cpu_usage":
@@ -206,7 +209,7 @@ export function inferSensorCategory(src: SensorSourceConfig): SensorCategory | n
       return "disk_write";
     case "hwmon": {
       const l = src.label.toLowerCase();
-      if (src.name === "k10temp" || src.name === "coretemp") return "cpu_temp";
+      if (CPU_TEMP_DRIVERS.includes(src.name)) return "cpu_temp";
       if ((src.name === "amdgpu" || src.name === "radeon") && (l.includes("edge") || l.includes("temp"))) {
         return "gpu_temp";
       }
