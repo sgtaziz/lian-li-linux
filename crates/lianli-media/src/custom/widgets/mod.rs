@@ -7,6 +7,7 @@
 pub(super) mod bar;
 pub(super) mod clock_analog;
 pub(super) mod clock_digital;
+pub(super) mod comet;
 pub(super) mod core_bars;
 pub(super) mod image_widget;
 pub(super) mod label;
@@ -88,6 +89,7 @@ fn render_key(kind: &WidgetKind, state: &WidgetState) -> u64 {
             }
         }
         WidgetKind::CoreBars { .. } => state.cached_core_usage.hash(&mut h),
+        WidgetKind::CometGauge { .. } => state.last_quantized.hash(&mut h),
         WidgetKind::Video { .. } => state.last_video_frame_idx.hash(&mut h),
         WidgetKind::ClockDigital { .. } | WidgetKind::ClockAnalog { .. } => {
             state.last_clock_key.hash(&mut h)
@@ -359,6 +361,7 @@ pub(super) fn draw_widget(
                 },
             );
         }
+        WidgetKind::CometGauge { .. } => {}
         WidgetKind::CoreBars {
             orientation,
             background_color,
