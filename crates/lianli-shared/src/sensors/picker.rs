@@ -2,7 +2,16 @@ use super::{NvidiaMetric, SensorCategory, SensorInfo, SensorSource, Unit};
 use crate::media::SensorSourceConfig;
 use std::path::Path;
 
-/// Picks the most likely "CPU control temp" sensor — k10temp's `Tctl` /
+/// Hwmon drivers that report CPU temperatures. zenpower replaces k10temp on
+/// AMD systems where users load it instead.
+pub(super) fn is_cpu_temp_driver(name: &str) -> bool {
+    matches!(
+        name,
+        "k10temp" | "k8temp" | "coretemp" | "zenpower" | "zenpower3"
+    )
+}
+
+/// Picks the most likely "CPU control temp" sensor — the AMD `Tctl` /
 /// coretemp's `Package id 0` first, then any other CPU temp sensor as a
 /// fallback. Returns `None` if no CPU temp is exposed.
 pub fn find_default_cpu_temp(sensors: &[SensorInfo]) -> Option<SensorSource> {
@@ -12,7 +21,7 @@ pub fn find_default_cpu_temp(sensors: &[SensorInfo]) -> Option<SensorSource> {
             s.unit == Unit::C
                 && matches!(
                     &s.source,
-                    SensorSource::Hwmon { name, .. } if name == "k10temp" || name == "coretemp"
+                    SensorSource::Hwmon { name, .. } if is_cpu_temp_driver(name)
                 )
         })
         .collect();
@@ -168,13 +177,10 @@ pub fn infer_sensor_category(source: &SensorSourceConfig) -> Option<SensorCatego
         } => Some(SensorCategory::GpuClockMemory),
         SensorSourceConfig::AmdGpuUsage { .. } => Some(SensorCategory::GpuUsage),
         SensorSourceConfig::Hwmon { name, label, .. } => {
-            let l = label.to_lowercase();
-            if name == "k10temp" || name == "coretemp" {
-                if l.contains("tctl") || l.contains("package id 0") || l.starts_with("core") {
-                    return Some(SensorCategory::CpuTemp);
-                }
+            if is_cpu_temp_driver(name) {
                 return Some(SensorCategory::CpuTemp);
             }
+            let l = label.to_lowercase();
             if (name == "amdgpu" || name == "radeon") && (l.contains("edge") || l.contains("temp"))
             {
                 return Some(SensorCategory::GpuTemp);
@@ -265,5 +271,54 @@ fn root_disk_device() -> Option<String> {
         Some(partition)
     } else {
         Some(parent_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hwmon(name: &str, label: &str) -> SensorInfo {
+        SensorInfo {
+            source: SensorSource::Hwmon {
+                name: name.into(),
+                label: label.into(),
+                device_path: String::new(),
+            },
+            sensor_name: None,
+            display_name: None,
+            divider: 1000,
+            unit: Unit::C,
+            current_value: Some(40.0),
+        }
+    }
+
+    #[test]
+    fn zenpower_tctl_is_the_default_cpu_temperature_without_k10temp() {
+        let sensors = [
+            hwmon("nvme", "Composite"),
+            hwmon("zenpower", "Tdie"),
+            hwmon("zenpower", "Tctl"),
+        ];
+        assert_eq!(
+            find_default_cpu_temp(&sensors),
+            Some(sensors[2].source.clone())
+        );
+    }
+
+    #[test]
+    fn zenpower_sources_export_as_cpu_temperature() {
+        for name in ["zenpower", "zenpower3"] {
+            let source = SensorSourceConfig::Hwmon {
+                name: name.into(),
+                label: "Tdie".into(),
+                device_path: String::new(),
+            };
+            assert_eq!(
+                infer_sensor_category(&source),
+                Some(SensorCategory::CpuTemp),
+                "{name}"
+            );
+        }
     }
 }

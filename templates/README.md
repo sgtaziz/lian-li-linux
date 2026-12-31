@@ -60,7 +60,7 @@ editor is to copy it out of your local config:
 
 1. Open the template in the GUI editor and click **Copy JSON**. This
    produces a _portable_ export: every sensor-bearing widget whose source
-   the editor recognizes (k10temp/coretemp CPU temps, amdgpu/radeon GPU
+   the editor recognizes (k10temp/coretemp/zenpower CPU temps, amdgpu/radeon GPU
    temps, NVIDIA GPU temp/usage, AMD GPU usage, CPU/memory usage virtual
    sensors) has its `sensor_category` filled in automatically and its
    concrete `source` replaced with a neutral placeholder. Widgets whose
@@ -117,7 +117,7 @@ them. The detected defaults are:
 
 | `sensor_category` | Resolves to                                                               |
 |-------------------|---------------------------------------------------------------------------|
-| `cpu_temp`        | k10temp/coretemp `Tctl` / `Package id 0` if present                       |
+| `cpu_temp`        | k10temp/zenpower `Tctl` or coretemp `Package id 0` if present             |
 | `gpu_temp`        | NVIDIA GPU temp, or amdgpu `edge` label                                   |
 | `cpu_usage`       | virtual `cpu_usage` sensor (always available)                             |
 | `gpu_usage`       | NVIDIA GPU utilization, or AMD sysfs `gpu_busy_percent` (amdgpu driver)   |

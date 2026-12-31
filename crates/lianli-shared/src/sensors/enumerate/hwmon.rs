@@ -216,10 +216,7 @@ pub fn display_name(
         if name == "nvme" {
             return (Some("NVMe Storage Device".to_string()), mem_idx, gfx_idx);
         }
-        if matches!(
-            name,
-            "k10temp" | "k8temp" | "coretemp" | "zenpower" | "zenpower3"
-        ) {
+        if crate::sensors::picker::is_cpu_temp_driver(name) {
             return (Some("CPU".to_string()), mem_idx, gfx_idx);
         }
         if name == "amdgpu" {
