@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(super) struct ValueSmoother {
     time_constant: Duration,
-    shown: Option<(f32, Instant)>,
+    shown: Option<(f64, Instant)>,
 }
 
 impl ValueSmoother {
@@ -15,16 +15,17 @@ impl ValueSmoother {
     }
 
     pub(super) fn advance(&mut self, reading: f32, now: Instant) -> f32 {
+        let reading = f64::from(reading);
         let shown = match self.shown {
             Some((shown, at)) if reading.is_finite() && !self.time_constant.is_zero() => {
-                let elapsed = now.saturating_duration_since(at).as_secs_f32();
-                let progress = 1.0 - (-elapsed / self.time_constant.as_secs_f32()).exp();
+                let elapsed = now.saturating_duration_since(at).as_secs_f64();
+                let progress = 1.0 - (-elapsed / self.time_constant.as_secs_f64()).exp();
                 shown + (reading - shown) * progress
             }
             _ => reading,
         };
         self.shown = shown.is_finite().then_some((shown, now));
-        shown
+        shown as f32
     }
 }
 
@@ -84,6 +85,27 @@ mod tests {
         let mut smoother = ValueSmoother::new(ONE_SECOND);
         smoother.advance(40.0, start);
         assert_near(smoother.advance(100.0, start + ONE_SECOND * 30), 100.0);
+    }
+
+    fn settle_at_60_fps(from: f32, to: f32) -> f32 {
+        let start = Instant::now();
+        let mut smoother = ValueSmoother::new(Duration::from_secs(10));
+        smoother.advance(from, start);
+        let mut shown = from;
+        for frame in 1..=60 * 600 {
+            shown = smoother.advance(to, start + ONE_SECOND * frame / 60);
+        }
+        shown
+    }
+
+    #[test]
+    fn repeated_frames_settle_on_the_reading() {
+        assert_eq!(settle_at_60_fps(40.0, 100.0), 100.0);
+    }
+
+    #[test]
+    fn repeated_frames_settle_on_a_small_step() {
+        assert_eq!(settle_at_60_fps(40.0, 40.001), 40.001);
     }
 
     #[test]
